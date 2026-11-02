@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>SkiPerform</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <img src="icons/icon-192.png" alt="" width="36" height="36">
+    <div><b>SkiPerform</b><span>Twój asystent na stoku</span></div>
+  </div>
+  <div id="status-pill" class="pill" data-state="off"><i></i><span>Rozłączono</span></div>
+</header>
+
+<main>
+  <!-- ========== TRENING ========== -->
+  <section id="view-train" class="view active" aria-label="Trening">
+    <div class="card conn-card">
+      <div class="row center">
+        <div class="grow"><b class="conn-title">SkiPerform</b><div class="muted tiny">czujniki IMU na butach · lewa i prawa noga</div></div>
+        <div id="conn-status" class="status pillstat" data-state="stopped">● Rozłączono</div>
+      </div>
+      <div class="chips" id="leg-chips" role="tablist" aria-label="Wybór nogi">
+        <button class="chip-leg active" data-leg="a" data-state="off"><i></i><span class="cl-name">Lewa</span><span class="cl-sub">EspLeft · rozłączona</span></button>
+        <button class="chip-leg" data-leg="b" data-state="off"><i></i><span class="cl-name">Prawa</span><span class="cl-sub">EspRight · rozłączona</span></button>
+      </div>
+      <div id="conn-detail" class="muted tiny">Wybierz nogę i połącz czujnik.</div>
+      <button id="btn-connect" class="btn primary">Połącz</button>
+      <p id="ble-warning" class="warn" hidden>Ta przeglądarka nie obsługuje Web Bluetooth. Otwórz stronę w Chrome na telefonie z Androidem (przez https).</p>
+    </div>
+
+    <div class="card">
+      <div class="cap">Dyscyplina</div>
+      <div id="disc-pills" class="seg" role="group" aria-label="Dyscyplina">
+        <button data-disc="carving" class="active">Carving</button><button data-disc="gs">GS</button><button data-disc="sl">SL</button>
+      </div>
+      <div id="disc-desc" class="muted tiny"></div>
+    </div>
+
+    <div id="cal-card" class="card">
+      <div class="row gap center">
+        <div id="cal-label" class="muted small grow"></div>
+        <button id="btn-wiz" class="btn secondary compact" disabled>Osie automatycznie…</button>
+        <button id="btn-axes" class="btn secondary compact">Osie…</button>
+        <button id="btn-calib" class="btn secondary compact" disabled>Kalibruj (postój)</button>
+      </div>
+    </div>
+
+    <div id="gps-card" class="card">
+      <div class="row gap center">
+        <label class="grow small"><input type="checkbox" id="use-gps" checked> GPS z telefonu (prędkość, promień skrętu)</label>
+      </div>
+      <div id="gps-label" class="muted tiny">GPS włączy się przy rozpoczęciu treningu.</div>
+    </div>
+
+    <div class="card timer-card">
+      <div id="timer" class="timer">00:00</div>
+      <div class="cap center">Czas treningu</div>
+    </div>
+
+    <button id="btn-record" class="btn primary" disabled>Rozpocznij trening</button>
+
+    <div class="live-grid">
+      <div class="card livecard" id="live-a" data-leg="a"></div>
+      <div class="card livecard" id="live-b" data-leg="b"></div>
+    </div>
+    <div id="gap" class="gapbar tappable" data-info="live_gap" data-level="muted">Różnica kątów nart: po połączeniu obu czujników</div>
+
+    <div class="card basic">
+      <div class="cap">Podstawowe dane na żywo</div>
+      <div class="table-wrap"><table id="basic-table"><thead><tr><th></th><th class="tappable" data-info="basic_hz">Hz ⓘ</th><th class="tappable" data-info="basic_n">Próbki</th><th class="tappable" data-info="basic_angle">Kąt</th><th class="tappable" data-info="basic_max">Maks.</th><th class="tappable" data-info="basic_load">Obc.</th></tr></thead>
+        <tbody><tr id="basic-a"></tr><tr id="basic-b"></tr></tbody></table></div>
+    </div>
+  </section>
+
+  <!-- ========== HISTORIA ========== -->
+  <section id="view-history" class="view" aria-label="Historia">
+    <h1>Historia</h1>
+    <div class="tiles three">
+      <div class="tile tappable" data-info="hist_runs" data-from="val" role="button" tabindex="0"><div class="cap">Przejazdy</div><div id="st-count" class="val">0</div></div>
+      <div class="tile tappable" data-info="hist_turns" data-from="val" role="button" tabindex="0"><div class="cap">Skręty</div><div id="st-turns" class="val">0</div></div>
+      <div class="tile tappable" data-info="hist_ssi" data-from="val" role="button" tabindex="0"><div class="cap">Śr. SPI</div><div id="st-ssi" class="val">0</div></div>
+    </div>
+    <div class="seg" id="hist-filter" role="group" aria-label="Filtr dyscypliny">
+      <button data-f="all" class="active">Wszystkie</button><button data-f="carving">Carving</button><button data-f="gs">GS</button><button data-f="sl">SL</button>
+    </div>
+    <div id="history-list" class="list"></div>
+    <p id="history-empty" class="muted center">Brak zapisanych zjazdów. Nagraj pierwszy w zakładce Trening.</p>
+    <p id="storage-warning" class="warn" hidden>Pamięć przeglądarki jest niedostępna (tryb prywatny?). Zjazdy znikną po zamknięciu strony. Wyeksportuj je do CSV.</p>
+  </section>
+
+  <!-- ========== WYNIKI ========== -->
+  <section id="view-results" class="view" aria-label="Wyniki">
+    <p id="res-empty" class="muted center">Wybierz zjazd w zakładce Historia.</p>
+    <div id="res-body" hidden>
+      <div class="row center">
+        <h1 id="res-title" class="grow">Zjazd</h1>
+        <button id="btn-note" class="btn secondary compact">Notatka</button>
+      </div>
+      <div id="res-sub" class="muted small"></div>
+      <div id="res-notes" class="note" hidden></div>
+
+      <div class="row gap center">
+        <label class="small muted" for="res-disc">Dyscyplina</label>
+        <select id="res-disc"><option value="carving">Carving</option><option value="gs">GS (gigant)</option><option value="sl">SL (slalom)</option></select>
+      </div>
+      <div class="subtabs" role="tablist">
+        <button data-tab="report" class="active">Raport</button><button data-tab="route">Trasa</button><button data-tab="turns">Skręty</button>
+        <button data-tab="signals">Sygnały</button><button data-tab="trend">Trend</button>
+      </div>
+
+      <div id="sub-report" class="subview active">
+        <div class="card hero">
+          <div class="ring-wrap tappable" data-info="ssi" role="button" tabindex="0">
+            <svg viewBox="0 0 100 100" width="104" height="104" aria-hidden="true">
+              <circle cx="50" cy="50" r="44" class="ring-bg"/>
+              <circle id="ring" cx="50" cy="50" r="44" class="ring" transform="rotate(-90 50 50)"/>
+            </svg>
+            <div class="ring-text"><b id="ssi-value">0</b><span>SPI</span></div>
+          </div>
+          <div class="grow">
+            <div class="cap">SkiPerform Index · <span id="disc-label"></span></div>
+            <div id="style-label" class="style">—</div>
+            <div class="muted small">Przeciętny rekreacyjny narciarz: ok. 100 pkt</div>
+          </div>
+        </div>
+        <div class="card"><div class="cap">Rozbicie na kategorie</div><div id="bars"></div></div>
+        <div class="card tappable" data-info="edge_gauge" role="button" tabindex="0"><div id="edge-gauge" class="bar"></div></div>
+        <div id="tiles" class="tiles two"></div>
+        <div class="card chart-card short"><div class="cap pad tappable" data-info="chart_edge" role="button" tabindex="0">Kąt krawędzi w czasie <span class="i">ⓘ</span></div><canvas id="edge-canvas" class="touch" aria-label="Kąt krawędzi w czasie"></canvas></div>
+        <div id="edge-readout" class="card small readout"></div>
+        <p class="muted tiny center">Zielone tło = skręt w prawo, pomarańczowe = w lewo.</p>
+        <div id="gps-card">
+          <div class="cap">GPS z telefonu</div>
+          <div id="gps-tiles" class="tiles two"></div>
+          <div class="card chart-card"><canvas id="track-canvas" class="map touch" aria-label="Ślad GPS"></canvas></div>
+          <div id="track-readout" class="card small readout"></div>
+          <p class="muted tiny center">Kolor śladu = prędkość (zielony wolno, czerwony szybko). Promień skrętu to oszacowanie.</p>
+        </div>
+      </div>
+
+      <div id="sub-route" class="subview">
+        <p id="route-empty" class="muted center">Brak trasy: do tego zjazdu nie ma śladu GPS (włącz „GPS z telefonu” przed treningiem).</p>
+        <div id="route-body" hidden>
+          <div id="route-tiles" class="tiles two"></div>
+          <div class="row gap center">
+            <label class="small muted" for="route-mode">Kolor nitki</label>
+            <select id="route-mode"><option value="speed">Prędkość</option><option value="edge">Kąt krawędzi</option><option value="turn">Kierunek skrętu</option></select>
+            <label class="small"><input type="checkbox" id="route-numbers" checked> numery</label>
+          </div>
+          <div class="card chart-card"><div class="cap pad tappable" data-info="chart_route" role="button" tabindex="0">Nitka jazdy <span class="i">ⓘ</span></div><canvas id="route-canvas" class="route touch" aria-label="Rzut z góry: nitka jazdy"></canvas></div>
+          <div id="route-readout" class="card small readout"></div>
+          <p id="route-legend" class="muted tiny center"></p>
+          <p class="muted tiny center">Widok z góry, północ u góry. GPS telefonu ma ok. 1 punkt na sekundę, więc łuki są wygładzone: to przybliżona nitka, nie tor co do metra.</p>
+        </div>
+      </div>
+
+      <div id="sub-turns" class="subview">
+        <div id="sym-tiles" class="tiles two"></div>
+        <div id="legs-card" class="card" hidden><div class="cap">Noga lewa i prawa</div>
+          <div class="table-wrap"><table><thead><tr><th>Noga</th><th>Skręty</th><th>Kąt</th><th>Ocena</th><th>SPI</th></tr></thead><tbody id="legs-body"></tbody></table></div>
+          <p id="legs-sync" class="muted tiny"></p></div>
+        <div class="card chart-card short"><div class="cap pad tappable" data-info="chart_hist" role="button" tabindex="0">Rozkład kątów krawędzi <span class="i">ⓘ</span></div><canvas id="hist-canvas" class="touch"></canvas></div>
+        <div id="hist-readout" class="card small readout"></div>
+        <div class="cap">Skręty (<span id="turn-count">0</span>)</div>
+        <div id="turn-cards" class="list"></div>
+      </div>
+
+      <div id="sub-signals" class="subview">
+        <div class="card chart-card"><div class="cap pad tappable" data-info="chart_signals" role="button" tabindex="0">Eksplorator sygnałów <span class="i">ⓘ</span></div><canvas id="sig-canvas" class="touch" aria-label="Eksplorator sygnałów"></canvas></div>
+        <div id="sig-readout" class="card small"></div>
+        <div class="card">
+          <div class="cap">Serie</div><div id="series-list"></div>
+          <label class="chk"><input type="checkbox" id="sig-norm" checked> Normalizuj (każda seria do własnego zakresu)</label>
+          <div class="row gap center"><label class="small muted" for="sig-win">Okno</label>
+            <select id="sig-win"><option value="0">Cała sesja</option><option value="30">30 s</option><option value="10">10 s</option></select></div>
+          <input id="sig-win-pos" type="range" min="0" max="1" step="0.001" value="0" class="full" aria-label="Położenie okna">
+        </div>
+      </div>
+
+      <div id="sub-trend" class="subview">
+        <div class="card chart-card short"><div class="cap pad tappable" data-info="chart_trend" role="button" tabindex="0">Trend SPI między sesjami <span class="i">ⓘ</span></div><canvas id="trend-canvas" class="touch"></canvas></div>
+        <div id="trend-readout" class="card small readout"></div>
+        <p id="trend-empty" class="muted tiny center">Nagraj więcej zjazdów, żeby zobaczyć trend. Kolor kropki: niebieski Carving, fioletowy GS, żółty SL.</p>
+        <div class="card"><div class="cap">Lewo vs prawo (ten zjazd)</div>
+          <div class="table-wrap"><table><thead><tr><th>Strona</th><th>Ile</th><th>Kąt</th><th>Ocena</th><th>Accel</th></tr></thead><tbody id="lr-body"></tbody></table></div></div>
+      </div>
+
+      <div class="btn-grid">
+        <button id="btn-csv" class="btn secondary">Eksport CSV</button>
+        <button id="btn-csv-pl" class="btn secondary">CSV dla Excela (PL)</button>
+        <button id="btn-delete" class="btn danger wide">Usuń zjazd</button>
+      </div>
+      <p class="muted tiny center">Oceny i SkiPerform Index są heurystyczne; służą do porównywania własnych zjazdów.</p>
+    </div>
+  </section>
+</main>
+
+<nav class="tabbar" aria-label="Główna nawigacja">
+  <button data-view="train" class="active">Trening</button>
+  <button data-view="history">Historia</button>
+  <button data-view="results">Wyniki</button>
+</nav>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="dlg-info" aria-labelledby="info-title">
+  <div class="info-head"><h2 id="info-title"></h2><button id="info-close" class="btn secondary compact" aria-label="Zamknij">✕</button></div>
+  <div id="info-val" class="info-val" hidden></div>
+  <div id="info-body" class="info-body"></div>
+</dialog>
+
+<dialog id="dlg-note">
+  <form method="dialog">
+    <h2>Notatka do zjazdu</h2>
+    <p class="muted small">Warunki, sprzęt, odczucia. Puste pole usuwa notatkę.</p>
+    <textarea id="note-text" rows="5" maxlength="1000"></textarea>
+    <div class="row gap end"><button value="cancel" class="btn secondary compact">Anuluj</button><button id="note-ok" value="ok" class="btn primary compact">Zapisz</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-axes">
+  <form method="dialog">
+    <h2>Mapowanie osi czujnika</h2>
+    <p class="muted small">Wskaż, której osi czujnika użyć dla każdego kierunku. Zmiana unieważnia kalibrację.</p>
+    <div class="axes-grid" id="axes-grid"></div>
+    <p id="axes-error" class="bad small" hidden>Każda oś czujnika może być użyta tylko raz.</p>
+    <p id="axes-warn" class="warn" hidden>To mapowanie jest odbiciem lustrzanym (układ nie jest prawoskrętny): lewo/prawo i znaki kątów mogą wyjść odwrócone. Lepiej użyć „Osie automatycznie…”.</p>
+    <div class="row gap end"><button value="cancel" class="btn secondary compact">Anuluj</button><button id="axes-ok" value="ok" class="btn primary compact">Zapisz</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-wiz">
+  <form method="dialog" id="wiz-form">
+    <h2>Osie automatycznie</h2>
+    <p id="wiz-text" class="small"></p>
+    <div id="wiz-progress" class="gauge" hidden><div id="wiz-fill" class="gfill" style="width:0"></div></div>
+    <p id="wiz-result" class="small ok" hidden></p>
+    <p id="wiz-error" class="bad small" hidden></p>
+    <div class="row gap end"><button value="cancel" class="btn secondary compact">Zamknij</button>
+      <button type="button" id="wiz-go" class="btn primary compact">Start</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-confirm">
+  <form method="dialog">
+    <h2 id="confirm-title">Na pewno?</h2>
+    <p id="confirm-text" class="muted small"></p>
+    <div class="row gap end"><button value="cancel" class="btn secondary compact">Anuluj</button><button id="confirm-ok" value="ok" class="btn danger compact">Usuń</button></div>
+  </form>
+</dialog>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

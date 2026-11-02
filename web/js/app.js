@@ -1,0 +1,551 @@
+// app.js — logika aplikacji SkiPerform na telefon (Web Bluetooth + analiza w przeglądarce).
+import { BleClient } from "./ble.js";
+import { LEG_NAMES } from "./signal.js";
+import { LiveStats, angleGap } from "./live.js";
+import { applyCalibration, calibrateFromRest, defaultCalibration, axisMapValid, isIdentityMap, detectAxisMap, describeAxisMap, isRightHanded } from "./signal.js";
+import { getDiscipline } from "./disciplines.js";
+import { INFO, dynamicHint } from "./info.js";
+import { ResultsView, scoreClass, ssiPct } from "./results.js";
+import { alignLegs } from "./sync.js";
+import { analyzeSamples } from "./analysis.js";
+import { openStore, samplesToCsv } from "./store.js";
+import { GpsRecorder, fixesToColumns } from "./gps.js";
+import { loadNative } from "./platform.js";
+
+const $ = (s) => document.querySelector(s);
+const CALIB_SECONDS = 3;
+
+class Leg {
+  constructor(id, label) {
+    Object.assign(this, { id, label, source: null, active: false, streaming: false, state: "stopped", detail: "", calibBuf: null, buf: null, stats: new LiveStats() });
+    this.calibration = loadCalibration(id);
+  }
+}
+function loadCalibration(id = "a") {
+  try {
+    const c = JSON.parse(localStorage.getItem(id === "a" ? "skiperform.calibration" : `skiperform.calibration.${id}`));
+    if (c && axisMapValid(c.src, c.sign) && c.gyroBias?.length === 3 && c.accelOffset?.length === 3) return c;
+  } catch { /* brak/uszkodzone */ }
+  return defaultCalibration();
+}
+
+const app = {
+  store: null, persistent: true,
+  kind: "ble", recording: false,
+  legs: {}, curId: "a", two: true,        // zawsze dwie nogi (lewa EspLeft, prawa EspRight)
+  elapsed: 0, recTimer: null, wakeLock: null,
+  openId: null, openRecord: null,
+  discipline: "carving", histFilter: "all", wiz: null, results: new ResultsView(),
+  native: null, gps: null, recStartEpoch: null, recT0: null, gpsLive: null,
+};
+app.legs = { a: new Leg("a", "Lewa"), b: new Leg("b", "Prawa") };
+const cur = () => app.legs[app.curId];
+const usedLegs = () => [app.legs.a, app.legs.b];
+// pola „bieżącej nogi” (wybranej zakładką) — reszta kodu działa na nich jak dawniej na pojedynczym czujniku
+for (const k of ["source", "active", "streaming", "calibration", "calibBuf", "buf"]) {
+  Object.defineProperty(app, k, { get: () => cur()[k], set: (v) => { cur()[k] = v; } });
+}
+
+// ---------------------------------------------------------------- pomocnicze
+function toast(msg, ms = 2800) {
+  const el = $("#toast");
+  el.textContent = msg; el.classList.add("show");
+  clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), ms);
+}
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtDur = (s) => { const m = Math.floor(s / 60), r = Math.floor(s % 60); return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`; };
+
+function confirmDialog(title, text, okLabel = "Usuń") {
+  return new Promise((resolve) => {
+    $("#confirm-title").textContent = title; $("#confirm-text").textContent = text; $("#confirm-ok").textContent = okLabel;
+    const dlg = $("#dlg-confirm");
+    dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"), { once: true });
+    dlg.showModal();
+  });
+}
+
+function showView(name) {
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
+  document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+  window.scrollTo(0, 0);
+  if (name === "history") renderHistory();
+  if (name === "results" && app.openRecord) requestAnimationFrame(() => app.results.draw());
+}
+
+// ---------------------------------------------------------------- kalibracja (zapis lokalny)
+function saveCalibration(leg = cur()) {
+  try { localStorage.setItem(leg.id === "a" ? "skiperform.calibration" : `skiperform.calibration.${leg.id}`, JSON.stringify(leg.calibration)); } catch { /* tryb prywatny */ }
+}
+function renderCalibLabel() {
+  const c = cur().calibration;
+  $("#cal-label").textContent = `${cur().label} noga · Osie: ${isIdentityMap(c) ? "domyślne" : "zmapowane"} · kalibracja: ${c.calibrated ? "wykonana" : "brak"}`;
+}
+function updateCalibButton() {
+  const free = app.streaming && !app.recording && !app.calibBuf && !app.wiz;
+  $("#btn-calib").disabled = !free;
+  $("#btn-wiz").disabled = !free;
+}
+
+// ---------------------------------------------------------------- połączenie
+const LEG_STATE_TEXT = { streaming: "połączona", scanning: "szukam", connecting: "łączę", disconnected: "utracone", stopped: "rozłączona" };
+
+function setStatus(state, leg = cur()) {
+  leg.state = state; leg.streaming = state === "streaming";
+  renderConn();
+}
+/** Odświeża kartę połączenia: kapsuły Lewa / Prawa, stan wybranej nogi i plakietkę u góry (stan obu nóg). */
+function renderConn() {
+  const leg = cur(), el = $("#conn-status");
+  const used = usedLegs(), ok = used.filter((l) => l.streaming).length, off = used.every((l) => l.state === "stopped");
+  el.dataset.state = ok === used.length ? "streaming" : off ? "stopped" : leg.state;
+  el.textContent = ok === used.length ? "● Obie nogi połączone" : off ? "● Rozłączono" : `● ${ok}/2 nóg połączonych`;
+  $("#conn-detail").textContent = leg.detail || `Wybrana: ${leg.label.toLowerCase()} noga (${LEG_NAMES[leg.id]}).`;
+  $("#btn-connect").textContent = leg.active ? `Rozłącz ${leg.label.toLowerCase()}` : `Połącz ${leg.label.toLowerCase()} (${LEG_NAMES[leg.id]})`;
+  document.querySelectorAll("#leg-chips .chip-leg").forEach((b) => {
+    const l = app.legs[b.dataset.leg];
+    b.classList.toggle("active", b.dataset.leg === app.curId);
+    b.dataset.state = l.streaming ? "on" : l.state === "stopped" ? "off" : "busy";
+    b.querySelector(".cl-sub").textContent = `${LEG_NAMES[l.id]} · ${LEG_STATE_TEXT[l.state] ?? l.state}`;
+  });
+  const pill = $("#status-pill");
+  pill.dataset.state = ok === used.length ? "on" : off ? "off" : "busy";
+  pill.querySelector("span").textContent = `ESP32 · ${ok}/2 nóg`;
+  $("#btn-record").disabled = !(ok === used.length || app.recording);
+  updateCalibButton();
+}
+
+function createSource(leg) {
+  const Client = app.native ? app.native.NativeBleClient : BleClient;
+  return new Client({
+    deviceName: LEG_NAMES[leg.id],
+    onSample: (raw) => onSample(raw, leg),
+    onMessage: (m) => { leg.detail = m; if (leg === cur()) $("#conn-detail").textContent = m; },
+    onState: (st) => { if (leg.active || st === "stopped") setStatus(st, leg); },
+    onStats: (r, l) => { leg.detail = `Odebrane pakiety: ${r}${l ? ` · zgubione: ${l}` : ""}`; if (leg === cur()) $("#conn-detail").textContent = leg.detail; },
+  });
+}
+
+async function toggleConnection() {
+  const leg = cur();
+  if (leg.active) { await disconnect(); return; }
+  if (!app.native && !BleClient.supported()) { $("#ble-warning").hidden = false; return; }
+  leg.source = createSource(leg);
+  leg.active = true;
+  leg.stats.reset();
+  renderConn();
+  try {
+    const ok = await leg.source.start();      // wywołane z kliknięcia: wymóg Web Bluetooth
+    if (!ok) { afterDisconnect(leg); return; }
+    const other = usedLegs().find((l) => l !== leg && l.active && l.source?.deviceId);
+    if (other && other.source.deviceId === leg.source.deviceId) {      // ten sam czujnik wybrany dwa razy
+      leg.source.stop(); afterDisconnect(leg);
+      toast(`To urządzenie jest już podłączone jako ${other.label.toLowerCase()} noga. Wybierz drugi czujnik.`, 5000); return;
+    }
+    requestWakeLock();
+  } catch (e) {
+    toast(e.message || String(e), 5000);
+    afterDisconnect(leg);
+  }
+}
+
+async function disconnect() {
+  if (app.recording) await toggleRecording();
+  const leg = cur();
+  leg.source?.stop();
+  afterDisconnect(leg);
+}
+
+function afterDisconnect(leg = cur()) {
+  leg.active = false; leg.calibBuf = null; leg.source = null;
+  setStatus("stopped", leg);
+  renderCalibLabel();
+  if (!usedLegs().some((l) => l.active)) releaseWakeLock();
+}
+
+async function requestWakeLock() {
+  try { app.wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* nieobsługiwane lub odmowa */ }
+}
+function releaseWakeLock() { try { app.wakeLock?.release(); } catch { } app.wakeLock = null; }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && Object.values(app.legs).some((l) => l.active)) requestWakeLock(); });
+
+// ---------------------------------------------------------------- próbki
+function onSample(raw, leg) {
+  if (!leg.active) return;
+  const rx = performance.now() / 1000;               // czas odbioru w telefonie: do wyrównania zegarów dwóch czujników
+  if (leg.calibBuf) {
+    leg.calibBuf.push(raw);
+    if (raw.t - leg.calibBuf[0].t >= CALIB_SECONDS) finishCalibration(leg);
+  }
+  if (app.wiz?.collecting && app.wiz.leg === leg) collectWizard(raw);
+  const sm = applyCalibration(leg.calibration, raw);
+  leg.stats.feed(sm.t, sm.ax, sm.ay, sm.az, sm.gz, rx);
+  if (app.recording && leg.buf) {
+    const b = leg.buf;
+    if (leg.id === "a" && app.recStartEpoch === null) { app.recStartEpoch = Date.now() / 1000; app.recT0 = sm.t; }   // ten sam zegar co GPS
+    b.t.push(sm.t); b.rx.push(rx); b.ax.push(sm.ax); b.ay.push(sm.ay); b.az.push(sm.az); b.gx.push(sm.gx); b.gy.push(sm.gy); b.gz.push(sm.gz);
+  }
+}
+
+function startCalibration() {
+  if (!app.streaming || app.recording) return;
+  app.calibBuf = [];
+  $("#cal-label").textContent = `Kalibracja… trzymaj nartę nieruchomo przez ${CALIB_SECONDS} s`;
+  updateCalibButton();
+}
+function finishCalibration(leg = cur()) {
+  const samples = leg.calibBuf; leg.calibBuf = null;
+  try {
+    leg.calibration = calibrateFromRest(samples, leg.calibration);
+    saveCalibration(leg);
+    toast("Kalibracja zakończona.");
+  } catch (e) { toast(e.message, 5000); }
+  renderCalibLabel(); updateCalibButton();
+}
+
+// ---------------------------------------------------------------- osie
+function openAxesDialog() {
+  if (app.recording) return;
+  const names = ["X", "Y", "Z"], roles = ["Bok (lewo/prawo)", "Przód / tył", "Pion"];
+  $("#axes-grid").innerHTML = roles.map((r, i) => `
+    <label for="ax-src-${i}">${r}</label>
+    <select id="ax-src-${i}">${names.map((n, k) => `<option value="${k}" ${app.calibration.src[i] === k ? "selected" : ""}>oś ${n}</option>`).join("")}</select>
+    <label><input type="checkbox" id="ax-inv-${i}" ${app.calibration.sign[i] < 0 ? "checked" : ""}> odwróć</label>`).join("");
+  $("#axes-error").hidden = true; $("#axes-warn").hidden = true;
+  $("#dlg-axes").showModal();
+}
+function axesFromForm() {
+  return { src: [0, 1, 2].map((i) => Number($(`#ax-src-${i}`).value)), sign: [0, 1, 2].map((i) => ($(`#ax-inv-${i}`).checked ? -1 : 1)) };
+}
+$("#axes-grid").addEventListener("change", () => {
+  const { src, sign } = axesFromForm();
+  $("#axes-warn").hidden = !(axisMapValid(src, sign) && !isRightHanded(src, sign));
+});
+$("#axes-ok").addEventListener("click", (e) => {
+  const { src, sign } = axesFromForm();
+  if (!axisMapValid(src, sign)) { e.preventDefault(); $("#axes-error").hidden = false; return; }
+  app.calibration = { ...defaultCalibration(), src, sign };   // zmiana osi unieważnia kalibrację
+  saveCalibration(); renderCalibLabel();
+});
+
+// ---------------------------------------------------------------- kreator osi (automatyczne wykrywanie)
+const WIZ_STEPS = [
+  { text: "Krok 1/2: ustaw but w pozycji jazdy (stań prosto, narta płasko) i nie ruszaj się. Naciśnij Start — nagrywam 3 s.", key: "rest" },
+  { text: "Krok 2/2: pochyl goleń/but do przodu o 20–40° (jak w pozycji zjazdowej), bez skręcania na boki, i przytrzymaj. Naciśnij Start.", key: "tilt" },
+];
+function openWizard() {
+  if (!app.streaming || app.recording) return;
+  app.wiz = { leg: cur(), step: 0, rest: null, tilt: null, collecting: null, result: null };
+  wizRender(); $("#dlg-wiz").showModal(); updateCalibButton();
+}
+function wizRender(error = "") {
+  const w = app.wiz; if (!w) return;
+  const done = w.result;
+  $("#wiz-text").textContent = done ? "Wykryto mapowanie osi. Zapisać i skalibrować na pozycji z kroku 1?" : WIZ_STEPS[w.step].text;
+  $("#wiz-go").textContent = done ? "Zapisz i kalibruj" : w.collecting ? "Nagrywam…" : "Start";
+  $("#wiz-go").disabled = !!w.collecting;
+  $("#wiz-progress").hidden = !w.collecting;
+  $("#wiz-result").hidden = !done; if (done) $("#wiz-result").textContent = describeAxisMap(w.result.src, w.result.sign);
+  $("#wiz-error").hidden = !error; $("#wiz-error").textContent = error;
+}
+function collectWizard(raw) {
+  const c = app.wiz.collecting;
+  c.samples.push(raw);
+  const el = raw.t - c.samples[0].t;
+  $("#wiz-fill").style.width = `${Math.min(100, (el / CALIB_SECONDS) * 100)}%`;
+  if (el >= CALIB_SECONDS) {
+    const w = app.wiz; w.collecting = null; w[WIZ_STEPS[w.step].key] = c.samples;
+    if (w.step === 0) { w.step = 1; wizRender(); return; }
+    try { w.result = detectAxisMap(w.rest, w.tilt); wizRender(); }
+    catch (e) { w.step = 0; w.rest = w.tilt = null; wizRender(`${e.message} Zacznij od kroku 1.`); }
+  }
+}
+$("#wiz-go").addEventListener("click", () => {
+  const w = app.wiz; if (!w || w.collecting) return;
+  if (w.result) {
+    const base = { ...defaultCalibration(), src: w.result.src, sign: w.result.sign };
+    try { w.leg.calibration = calibrateFromRest(w.rest, base); toast("Osie wykryte, kalibracja wykonana."); }
+    catch (e) { w.leg.calibration = base; toast(`Osie zapisane, ale kalibracja nie wyszła: ${e.message}`, 6000); }
+    saveCalibration(w.leg); renderCalibLabel(); $("#dlg-wiz").close("ok"); return;
+  }
+  $("#wiz-fill").style.width = "0"; w.collecting = { samples: [] }; wizRender();
+});
+$("#dlg-wiz").addEventListener("close", () => { app.wiz = null; updateCalibButton(); });
+
+// ---------------------------------------------------------------- nagrywanie
+function setDiscipline(key, persist = true) {
+  app.discipline = getDiscipline(key).key;
+  document.querySelectorAll("#disc-pills button").forEach((b) => b.classList.toggle("active", b.dataset.disc === app.discipline));
+  $("#disc-desc").textContent = getDiscipline(app.discipline).description;
+  if (persist) { try { localStorage.setItem("skiperform.discipline", app.discipline); } catch { /* tryb prywatny */ } }
+}
+$("#disc-pills").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b && !app.recording) setDiscipline(b.dataset.disc); });
+
+async function toggleRecording() {
+  app.recording = !app.recording;
+  $("#disc-pills").classList.toggle("locked", app.recording);
+  const btn = $("#btn-record");
+  if (app.recording) {
+    for (const l of usedLegs()) l.buf = { t: [], rx: [], ax: [], ay: [], az: [], gx: [], gy: [], gz: [] };
+    app.recStartEpoch = null; app.recT0 = null;
+    await startGps();
+    app.elapsed = 0; $("#timer").textContent = "00:00";
+    app.recTimer = setInterval(() => { app.elapsed++; $("#timer").textContent = fmtDur(app.elapsed); }, 1000);
+    btn.textContent = "Zakończ i zapisz trening"; btn.classList.add("rec");
+    updateCalibButton(); renderConn();
+  } else {
+    clearInterval(app.recTimer);
+    app.gpsFixes = await stopGps();
+    btn.textContent = "Rozpocznij trening"; btn.classList.remove("rec");
+    updateCalibButton(); renderConn();
+    await saveSession();
+  }
+}
+
+// ---------------------------------------------------------------- GPS z telefonu (ma pierwszeństwo przed zegarkiem)
+async function startGps() {
+  app.gps = null;
+  const want = $("#use-gps").checked;
+  let located = false;
+  if (want) {
+    if (app.native && !(await app.native.requestLocationPermission())) {
+      $("#gps-label").textContent = "Brak zgody na lokalizację: nagrywam bez GPS.";
+    } else if (!app.native && !GpsRecorder.supported()) {
+      $("#gps-label").textContent = "Ta przeglądarka nie udostępnia GPS.";
+    } else {
+      app.gps = new GpsRecorder({
+        geolocation: app.native ? app.native.geolocation : undefined,
+        onFix: (f) => { $("#gps-label").textContent = `GPS: ${f.speed !== null ? (f.speed * 3.6).toFixed(0) + " km/h · " : ""}dokładność ${f.acc.toFixed(0)} m`; },
+        onError: (m) => { $("#gps-label").textContent = m; },
+      });
+      try { app.gps.start(); located = true; $("#gps-label").textContent = "GPS: szukam sygnału…"; }
+      catch (e) { app.gps = null; $("#gps-label").textContent = e.message; }
+    }
+  }
+  if (app.native) await app.native.startRecordingService({ withLocation: located });
+  $("#use-gps").disabled = true;
+}
+async function stopGps() {
+  const fixes = app.gps ? app.gps.stop() : null;
+  app.gps = null;
+  if (app.native) await app.native.stopRecordingService();
+  $("#use-gps").disabled = false;
+  $("#gps-label").textContent = "GPS włączy się przy rozpoczęciu treningu.";
+  return fixes;
+}
+
+/** Podsumowanie jednej nogi (do porównania lewa/prawa). */
+function legSummary(label, s, discipline) {
+  const { turns, analysis } = analyzeSamples(s, discipline);
+  return { turns, analysis, info: { label, turnCount: analysis.turnCount, ssi: analysis.ssi, avgEdgeAngle: analysis.avgEdgeAngle, avgScore: analysis.avgScore,
+    leftCount: analysis.leftCount, rightCount: analysis.rightCount, symmetry: analysis.symmetry } };
+}
+
+async function saveSession() {
+  const bufs = usedLegs().map((l) => l.buf); usedLegs().forEach((l) => { l.buf = null; });
+  const [A, B] = bufs;
+  if (!A || A.t.length < 10) { toast("Nagranie było zbyt krótkie, żeby je zapisać."); return; }
+  let s = A, s2 = null, legs = null, sync = null;
+  if (B) {
+    if (B.t.length < 10) { toast("Druga noga nie przysłała danych: zapisuję tylko pierwszą."); }
+    else {
+      try {
+        const r = alignLegs(A, B);
+        s = r.a; s2 = r.b; sync = r.sync;
+        if (Math.max(sync.jitterAMs, sync.jitterBMs) > 120) toast(`Połączenie BLE było nierówne (rozrzut ${Math.max(sync.jitterAMs, sync.jitterBMs)} ms): wyrównanie nóg może być mniej dokładne.`, 6000);
+      } catch (e) { toast(`Nie udało się zsynchronizować nóg: ${e.message}`, 6000); }
+    }
+  } else { delete s.rx; }
+  if (!s2) delete s.rx;
+  const main = analyzeSamples(s, app.discipline), { turns, analysis } = main;
+  if (s2) legs = { a: legSummary("Lewa", s, app.discipline).info, b: legSummary("Prawa", s2, app.discipline).info };
+  let gps = null, startEpoch = null;
+  if (app.gpsFixes?.length >= 2 && app.recStartEpoch !== null) {
+    gps = fixesToColumns(app.gpsFixes);
+    startEpoch = app.recStartEpoch - app.recT0;          // epoch odpowiadający t = 0 osi czasu próbek
+  }
+  app.gpsFixes = null;
+  const id = await app.store.add({ date: new Date().toISOString().slice(0, 19), samples: s, samples2: s2, legs, sync, turns, analysis, gps, startEpoch, discipline: app.discipline });
+  toast(`Zapisano zjazd #${id}: ${analysis.turnCount} skrętów, SPI ${analysis.ssi}${s2 ? " (wskaźniki z lewej nogi)" : ""}`);
+  await openSession(id);
+}
+
+// ---------------------------------------------------------------- historia
+async function renderHistory() {
+  const all = await app.store.list();
+  const list = app.histFilter === "all" ? all : all.filter((x) => (x.discipline ?? "carving") === app.histFilter);
+  $("#st-count").textContent = list.length;
+  $("#st-turns").textContent = list.reduce((a, x) => a + (x.turnCount || 0), 0);
+  $("#st-ssi").textContent = list.length ? Math.round(list.reduce((a, x) => a + (x.ssi || 0), 0) / list.length) : 0;
+  $("#history-empty").hidden = list.length > 0;
+  $("#history-empty").textContent = all.length ? "Brak zjazdów w tej dyscyplinie." : "Brak zapisanych zjazdów. Nagraj pierwszy w zakładce Trening.";
+  $("#history-list").innerHTML = list.map((x) => `
+    <button class="session" data-id="${x.id}">
+      <div class="meta"><b>Zjazd #${x.id}</b>
+        <div class="muted tiny">${fmtDur(x.durationS)} · ${x.turnCount} skrętów · ${esc(x.date.slice(5, 16).replace("T", " "))}</div>
+        <span class="chip">${esc(x.styleLabel || "—")}</span><span class="chip disc">${esc(getDiscipline(x.discipline).name)}</span>
+        ${x.hasGps ? `<span class="chip disc">GPS</span>` : ""}
+        ${x.notes ? `<span class="snip">📝 ${esc(x.notes.replace(/\n/g, " "))}</span>` : ""}
+      </div>
+      <div class="badge ${scoreClass(ssiPct(x.ssi))}">${Math.round(x.ssi)}</div>
+    </button>`).join("");
+}
+$("#hist-filter").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  app.histFilter = b.dataset.f;
+  document.querySelectorAll("#hist-filter button").forEach((x) => x.classList.toggle("active", x === b));
+  renderHistory();
+});
+$("#history-list").addEventListener("click", (e) => {
+  const b = e.target.closest(".session");
+  if (b) openSession(Number(b.dataset.id));
+});
+
+// ---------------------------------------------------------------- wyniki
+async function openSession(id) {
+  let rec = await app.store.get(id);
+  if (!rec) { toast("Ta sesja już nie istnieje."); clearResults(); return; }
+  // sesje zapisane starszą wersją (bez dyscypliny / nowych metryk) przeliczamy raz od nowa
+  if (!rec.discipline || rec.analysis.tempoPct === undefined || rec.turns.some((t) => t.rotationDeg === undefined)) {
+    const d = getDiscipline(rec.discipline).key;
+    const { turns, analysis } = analyzeSamples(rec.samples, d);
+    await app.store.updateAnalysis(id, { discipline: d, analysis, turns });
+    rec = await app.store.get(id);
+  }
+  app.openId = id; app.openRecord = rec;
+  const a = rec.analysis;
+  $("#res-empty").hidden = true; $("#res-body").hidden = false;
+  $("#res-title").textContent = `Zjazd #${id}`;
+  $("#res-sub").textContent = `${fmtDur(a.durationS)} · ${rec.samples.t.length} próbek · ${a.turnCount} skrętów`;
+  $("#res-disc").value = getDiscipline(rec.discipline).key;
+  renderNotes(rec.notes);
+  app.results.open(rec, await app.store.list());
+  showView("results");
+}
+async function reanalyze(key) {
+  if (app.openId == null) return;
+  const d = getDiscipline(key).key;
+  const { turns, analysis } = analyzeSamples(app.openRecord.samples, d);
+  const rec = app.openRecord;
+  const legs = rec.samples2 ? { a: legSummary("Lewa", rec.samples, d).info, b: legSummary("Prawa", rec.samples2, d).info } : undefined;
+  await app.store.updateAnalysis(app.openId, { discipline: d, analysis, turns, legs });
+  toast(`Przeliczono jako ${getDiscipline(d).name}: ${analysis.turnCount} skrętów, SPI ${analysis.ssi}`);
+  await openSession(app.openId);
+}
+$("#res-disc").addEventListener("change", (e) => reanalyze(e.target.value));
+function clearResults() { app.openId = null; app.openRecord = null; $("#res-body").hidden = true; $("#res-empty").hidden = false; }
+function renderNotes(notes) { const el = $("#res-notes"); el.hidden = !notes; el.textContent = notes ? `📝 ${notes}` : ""; }
+window.addEventListener("resize", () => { if ($("#view-results").classList.contains("active")) app.results.draw(); });
+
+// podzakładki i eksplorator sygnałów
+document.querySelector(".subtabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) app.results.setTab(b.dataset.tab); });
+$("#series-list").addEventListener("change", (e) => { const k = e.target.dataset.key; if (k) app.results.setSeries(k, e.target.checked); });
+$("#sig-norm").addEventListener("change", (e) => app.results.setNormalize(e.target.checked));
+$("#sig-win").addEventListener("change", (e) => app.results.setWindow(Number(e.target.value)));
+$("#sig-win-pos").addEventListener("input", (e) => app.results.setWindowPos(Number(e.target.value)));
+$("#turn-cards").addEventListener("click", (e) => { const b = e.target.closest(".show-turn"); if (b) app.results.showTurn(Number(b.dataset.i)); });
+const sigCanvas = $("#sig-canvas");
+sigCanvas.addEventListener("pointerdown", (e) => { sigCanvas.setPointerCapture?.(e.pointerId); app.results.pointer(e.clientX); });
+sigCanvas.addEventListener("pointermove", (e) => { if (e.buttons || e.pointerType === "mouse") app.results.pointer(e.clientX); });
+
+$("#btn-note").addEventListener("click", () => {
+  if (app.openId == null) return;
+  $("#note-text").value = app.openRecord.notes ?? "";
+  const dlg = $("#dlg-note");
+  dlg.addEventListener("close", async () => {
+    if (dlg.returnValue !== "ok") return;
+    await app.store.updateNotes(app.openId, $("#note-text").value);
+    app.openRecord.notes = $("#note-text").value.trim() || null;
+    renderNotes(app.openRecord.notes);
+  }, { once: true });
+  dlg.showModal();
+});
+
+function download(name, text) {
+  if (app.native?.saveText) { app.native.saveText(name, text).catch((e) => toast(`Nie udało się zapisać pliku: ${e?.message ?? e}`, 5000)); return; }
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+$("#btn-csv").addEventListener("click", () => { if (app.openRecord) { download(`zjazd_${app.openId}.csv`, samplesToCsv(app.openRecord.samples, false, app.openRecord.gps, app.openRecord.startEpoch, app.openRecord.samples2)); toast("Plik CSV zapisany w Pobranych."); } });
+$("#btn-csv-pl").addEventListener("click", () => { if (app.openRecord) { download(`zjazd_${app.openId}_excel.csv`, samplesToCsv(app.openRecord.samples, true, app.openRecord.gps, app.openRecord.startEpoch, app.openRecord.samples2)); toast("Plik CSV zapisany w Pobranych."); } });
+$("#btn-delete").addEventListener("click", async () => {
+  if (app.openId == null) return;
+  if (!(await confirmDialog("Usunąć zjazd?", `Zjazd #${app.openId} zostanie skasowany bez możliwości odzyskania.`))) return;
+  await app.store.remove(app.openId);
+  clearResults(); toast("Usunięto zjazd."); showView("history");
+});
+
+// ---------------------------------------------------------------- start
+document.querySelectorAll(".tabbar button").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+$("#btn-connect").addEventListener("click", toggleConnection);
+$("#btn-record").addEventListener("click", toggleRecording);
+$("#btn-calib").addEventListener("click", startCalibration);
+$("#btn-axes").addEventListener("click", openAxesDialog);
+$("#btn-wiz").addEventListener("click", openWizard);
+$("#leg-chips").addEventListener("click", (e) => {
+  const b = e.target.closest(".chip-leg"); if (!b || b.dataset.leg === app.curId) return;
+  app.curId = b.dataset.leg; renderCalibLabel(); renderConn();
+});
+$("#route-mode").addEventListener("change", (e) => app.results.setRouteMode(e.target.value));
+$("#route-numbers").addEventListener("change", () => app.results.drawRouteTab());
+
+// ---------------------------------------------------------------- podgląd na żywo obu nóg + podstawowe dane
+const f1 = (v, d = 1) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : v.toFixed(d));
+const LEG_COLOR = { a: "var(--cyan)", b: "var(--violet)" };
+function renderLive() {
+  if (!$("#view-train").classList.contains("active")) return;
+  const ang = {};
+  for (const l of usedLegs()) {
+    const st = l.stats, last = st.last, el = $(`#live-${l.id}`);
+    ang[l.id] = l.streaming && last ? last.edge : null;
+    const mx = st.windowMaxAngle();
+    const pos = last ? 50 + Math.max(-50, Math.min(50, (last.edge / 60) * 50)) : 50;
+    el.innerHTML = `<div class="lh"><span style="color:${LEG_COLOR[l.id]}">● ${l.label} <small>(${LEG_NAMES[l.id]})</small></span><small>${LEG_STATE_TEXT[l.state] ?? l.state}</small></div>
+      <div class="big"><div class="tappable" data-info="live_edge"><div class="c">Kąt krawędzi ⓘ</div><div class="v" style="color:var(--cyan)">${last ? `${Math.abs(last.edge).toFixed(1)}°<small> ${last.edge < 0 ? "L" : "P"}</small>` : "—"}</div></div>
+        <div class="tappable" data-info="live_load"><div class="c">Przeciążenie ⓘ</div><div class="v" style="color:var(--violet)">${last ? `${last.load.toFixed(2)}<small> g</small>` : "—"}</div></div></div>
+      <div class="angbar tappable" data-info="live_edge"><b></b><i style="left:${pos}%"></i></div>
+      <div class="small4"><div class="tappable" data-info="live_max"><div class="c">Maks. (8 s)</div><div class="v" style="color:var(--amber)">${f1(mx)}${mx === null ? "" : "°"}</div></div>
+        <div class="tappable" data-info="live_lat"><div class="c">Przysp. boczne</div><div class="v">${last ? last.lat.toFixed(1) : "—"}<small> m/s²</small></div></div>
+        <div class="tappable" data-info="live_pitch"><div class="c">Pitch</div><div class="v">${last ? last.pitch.toFixed(0) : "—"}°</div></div>
+        <div class="tappable" data-info="live_yaw"><div class="c">Obrót (yaw)</div><div class="v">${last ? last.rate.toFixed(0) : "—"}<small> °/s</small></div></div></div>`;
+    const row = $(`#basic-${l.id}`), has = st.n > 0;
+    row.innerHTML = `<td class="${l.id === "a" ? "l" : "r"}">● ${l.label.toUpperCase()}</td><td>${has ? st.rateHz().toFixed(0) : "—"}</td><td>${has ? st.n : "—"}</td>
+      <td>${has ? (st.edge >= 0 ? "+" : "") + st.edge.toFixed(1) + "°" : "—"}</td><td>${has ? st.maxEdge.toFixed(1) + "°" : "—"}</td><td>${has ? st.maxLoad.toFixed(2) + " g" : "—"}</td>`;
+  }
+  const g = angleGap(ang.a, ang.b), gp = $("#gap");
+  gp.textContent = g.text; gp.dataset.level = g.level;
+}
+setInterval(renderLive, 150);
+
+(async function init() {
+  app.native = await loadNative();             // w aplikacji Androida: natywny BLE i usługa w tle
+  try { setDiscipline(localStorage.getItem("skiperform.discipline") || "carving", false); } catch { setDiscipline("carving", false); }
+  renderCalibLabel();
+  const { store, persistent } = await openStore();
+  app.store = store; app.persistent = persistent;
+  $("#storage-warning").hidden = persistent;
+  renderConn();
+  if ("serviceWorker" in navigator && location.protocol !== "file:") {
+    navigator.serviceWorker.register("sw.js").catch(() => { /* offline działa tylko po https/localhost */ });
+  }
+  window.__skiperform = app;           // ułatwia diagnostykę i testy w przeglądarce
+})();
+
+// ---- Okienko z opisem po dotknięciu kafelka / wykresu ----
+function showInfo(el) {
+  const key = el.dataset.info, d = INFO[key]; if (!d) return;
+  const val = el.dataset.val ?? (el.dataset.from === "val" ? el.querySelector(".val")?.textContent : null), hint = val ? dynamicHint(key, val.split(" ")[0].replace("%", "")) : null, e = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  $("#info-title").textContent = d.title;
+  const v = $("#info-val"); v.hidden = !val; if (val) v.innerHTML = `Twoja wartość: <b>${e(val)}</b>`;
+  const sec = (h, t) => (t ? `<h3>${h}</h3><p>${e(t)}</p>` : "");
+  $("#info-body").innerHTML = sec("Co to jest", d.what) + sec("Skąd się bierze", d.source) + sec("Do czego użyć", d.use) + sec("Na co uważać", d.care) + (hint ? `<p class="hint">${e(hint)}</p>` : "");
+  const dlg = $("#dlg-info"); if (!dlg.open) dlg.showModal();
+}
+document.addEventListener("click", (e) => { const t = e.target.closest("[data-info]"); if (t) showInfo(t); });
+// karty na żywo są przerysowywane co 150 ms, więc reagujemy już na dotknięcie (kliknięcie mogłoby zgubić cel)
+for (const sel of [".live-grid"]) document.querySelector(sel)?.addEventListener("pointerdown", (e) => { const t = e.target.closest("[data-info]"); if (t) showInfo(t); });
+document.addEventListener("keydown", (e) => { if (e.key !== "Enter" && e.key !== " ") return; const t = e.target.closest?.("[data-info]"); if (t) { e.preventDefault(); showInfo(t); } });
+$("#info-close").addEventListener("click", () => $("#dlg-info").close());
+$("#dlg-info").addEventListener("click", (e) => { if (e.target.id === "dlg-info") e.target.close(); });
+app.results.bind();

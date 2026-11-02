@@ -1,0 +1,31 @@
+name: Android APK
+
+on:
+  workflow_dispatch:        # ręczne uruchomienie: Actions -> Android APK -> Run workflow
+  push:
+    paths: ["web/**", "mobile/**", ".github/workflows/android.yml"]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm, cache-dependency-path: mobile/package-lock.json }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - name: Android SDK (jest już na runnerze; dokładamy platformę 36 i licencje)
+        run: |
+          SDKM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36"
+      - name: Testy JS
+        run: cd web && npm test
+      - name: Paczka aplikacji i synchronizacja Androida
+        run: cd mobile && npm ci && npm run sync
+      - name: Budowa APK
+        run: cd mobile/android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SkiPerform-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk

@@ -1,0 +1,118 @@
+// native.js — wersja dla aplikacji Androida (Capacitor): natywny Bluetooth LE, GPS i usługa pierwszoplanowa.
+// Ma ten sam interfejs co BleClient (przeglądarka), więc reszta aplikacji nie wie, czym łączy się z czujnikiem.
+// Plik jest dołączany tylko przy budowie aplikacji (mobile/build.mjs); zwykła strona go nie ładuje.
+
+import { BleClient as Ble } from "@capacitor-community/bluetooth-le";
+import { Geolocation } from "@capacitor/geolocation";
+import { KeepAwake } from "@capacitor-community/keep-awake";
+import { ForegroundService, ServiceType } from "@capawesome-team/capacitor-android-foreground-service";
+import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
+import { Share } from "@capacitor/share";
+import { BleClient } from "./ble.js";
+import { SERVICE_UUID, CHAR_UUID } from "./signal.js";
+
+/** BLE przez natywną wtyczkę. Dziedziczy dekodowanie pakietów, liczenie zgubionych próbek i czas z BleClient. */
+export class NativeBleClient extends BleClient {
+  static supported() { return true; }
+  get deviceId() { return this.native?.deviceId ?? null; }
+
+  async start() {
+    this.stopped = false;
+    const gen = ++this.generation;
+    this.received = this.lost = this.bad = 0;
+    this.lastTMs = null;
+    this.onState("scanning");
+    this.onMessage(`Wybierz urządzenie ${this.deviceName} z listy…`);
+    try {
+      await Ble.initialize({ androidNeverForLocation: true });   // uprawnienia Bluetooth (Android 12+)
+      this.native = await Ble.requestDevice({ services: [SERVICE_UUID] })   // lista wszystkich czujników SkiPerform; wybierasz ten o właściwej nazwie;
+    } catch (e) {
+      this.stopped = true; this.onState("stopped");
+      this.onMessage(`Anulowano lub brak zgody na Bluetooth: ${e?.message ?? e}`);
+      return false;
+    }
+    await this._connectLoop(gen);
+    return true;
+  }
+
+  async _connectLoop(gen) {
+    while (!this.stopped && gen === this.generation) {
+      try {
+        this.onState("connecting"); this.onMessage("Łączę z urządzeniem…");
+        const id = this.native.deviceId;
+        await Ble.connect(id, () => this._lost(), { timeout: this.connectTimeoutMs });
+        if (this.stopped || gen !== this.generation) { try { await Ble.disconnect(id); } catch {} return; }
+        this.lastTMs = null;
+        await Ble.startNotifications(id, SERVICE_UUID, CHAR_UUID, (value) => this._onNotify({ target: { value } }));
+        this.onState("streaming"); this.onMessage("Połączono. Odbieram dane z czujnika.");
+        return;
+      } catch (e) {
+        if (this.stopped || gen !== this.generation) return;
+        this.onMessage(`Błąd połączenia: ${e?.message ?? e}`);
+        this.onState("disconnected");
+        await this._sleep(this.retryDelayMs);
+      }
+    }
+  }
+
+  _lost() {
+    if (this.stopped) return;
+    this.onState("disconnected");
+    this.onMessage("Połączenie utracone. Próbuję połączyć ponownie…");
+    const gen = this.generation;
+    this._sleep(this.retryDelayMs).then(() => { if (!this.stopped && gen === this.generation) this._connectLoop(gen); });
+  }
+
+  stop() {
+    this.stopped = true; this.generation++;
+    const id = this.native?.deviceId;
+    if (id) Ble.stopNotifications(id, SERVICE_UUID, CHAR_UUID).catch(() => {}).finally(() => Ble.disconnect(id).catch(() => {}));
+    this.onState("stopped");
+  }
+}
+
+/** GPS przez wtyczkę, w kształcie navigator.geolocation (to samo wywołuje GpsRecorder). */
+export const geolocation = {
+  watchPosition(ok, err, opts) {
+    const p = Geolocation.watchPosition({ enableHighAccuracy: true, timeout: 15000, maximumAge: 0, ...opts },
+      (pos, e) => { if (e || !pos) err({ code: e?.code === "OS-PLUG-GLOC-0003" ? 1 : 2, message: e?.message }); else ok(pos); });
+    return p;                                  // obietnica z identyfikatorem; clearWatch ją rozwiązuje
+  },
+  clearWatch(idPromise) { Promise.resolve(idPromise).then((id) => Geolocation.clearWatch({ id })).catch(() => {}); },
+};
+
+export async function requestLocationPermission() {
+  try {
+    const st = await Geolocation.requestPermissions({ permissions: ["location"] });
+    return st.location === "granted" || st.coarseLocation === "granted";
+  } catch { return false; }
+}
+
+/**
+ * Nagrywanie w tle: usługa pierwszoplanowa (stałe powiadomienie) utrzymuje proces przy życiu, gdy ekran zgaśnie,
+ * a „keep awake” zapobiega uśpieniu ekranu, jeśli ktoś woli go nie gasić. withLocation=false, gdy GPS jest wyłączony
+ * lub brak zgody (Android 14+ wymaga zgody na lokalizację dla usługi typu location).
+ */
+export async function startRecordingService({ withLocation }) {
+  try { await KeepAwake.keepAwake(); } catch { /* opcjonalne */ }
+  if (!withLocation) return false;      // usługa jest zadeklarowana jako „location”: bez zgody na lokalizację Android 14+ ją odrzuci
+  try {
+    await ForegroundService.requestPermissions();          // powiadomienia (Android 13+)
+    await ForegroundService.startForegroundService({
+      id: 1001, title: "SkiPerform nagrywa zjazd", body: "Czujnik i GPS są aktywne.", smallIcon: "ic_stat_skiperform",
+      serviceType: ServiceType.Location,
+    });
+    return true;
+  } catch (e) { console.warn("Usługa pierwszoplanowa niedostępna:", e); return false; }
+}
+
+export async function stopRecordingService() {
+  try { await ForegroundService.stopForegroundService(); } catch { /* nie było */ }
+  try { await KeepAwake.allowSleep(); } catch { /* nie było */ }
+}
+
+/** Zapis pliku (CSV) i okno „Udostępnij”: Pliki, Dysk, Gmail... (zwykłe pobieranie z blob: w WebView nie działa). */
+export async function saveText(name, text) {
+  const { uri } = await Filesystem.writeFile({ path: name, data: text, directory: Directory.Cache, encoding: Encoding.UTF8 });
+  await Share.share({ title: name, url: uri, dialogTitle: "Zapisz lub wyślij plik" });
+}

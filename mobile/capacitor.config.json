@@ -1,0 +1,11 @@
+{
+  "appId": "pl.skiperform.app",
+  "appName": "SkiPerform",
+  "webDir": "www",
+  "android": { "allowMixedContent": false },
+  "plugins": {
+    "BluetoothLe": {
+      "displayStrings": { "scanning": "Szukam czujnika…", "cancel": "Anuluj", "availableDevices": "Dostępne urządzenia", "noDeviceFound": "Nie znaleziono SKI-IMU" }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SkiPerform</string>
+    <string name="title_activity_main">SkiPerform</string>
+    <string name="package_name">pl.skiperform.app</string>
+    <string name="custom_url_scheme">pl.skiperform.app</string>
+</resources>
