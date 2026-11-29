@@ -7,7 +7,7 @@ import { getDiscipline } from "./disciplines.js";
 import { INFO, dynamicHint } from "./info.js";
 import { ResultsView, scoreClass, ssiPct } from "./results.js";
 import { alignLegs } from "./sync.js";
-import { analyzeSamples } from "./analysis.js";
+import { analyzeSamples, analyzeAuto } from "./analysis.js";
 import { openStore, samplesToCsv } from "./store.js";
 import { GpsRecorder, fixesToColumns } from "./gps.js";
 import { loadNative } from "./platform.js";
@@ -35,7 +35,7 @@ const app = {
   legs: {}, curId: "a", two: true,        // zawsze dwie nogi (lewa EspLeft, prawa EspRight)
   elapsed: 0, recTimer: null, wakeLock: null,
   openId: null, openRecord: null,
-  discipline: "carving", histFilter: "all", wiz: null, results: new ResultsView(),
+  histFilter: "all", wiz: null, results: new ResultsView(),
   native: null, gps: null, recStartEpoch: null, recT0: null, gpsLive: null,
 };
 app.legs = { a: new Leg("a", "Lewa"), b: new Leg("b", "Prawa") };
@@ -272,17 +272,9 @@ $("#wiz-go").addEventListener("click", () => {
 $("#dlg-wiz").addEventListener("close", () => { app.wiz = null; updateCalibButton(); });
 
 // ---------------------------------------------------------------- nagrywanie
-function setDiscipline(key, persist = true) {
-  app.discipline = getDiscipline(key).key;
-  document.querySelectorAll("#disc-pills button").forEach((b) => b.classList.toggle("active", b.dataset.disc === app.discipline));
-  $("#disc-desc").textContent = getDiscipline(app.discipline).description;
-  if (persist) { try { localStorage.setItem("skiperform.discipline", app.discipline); } catch { /* tryb prywatny */ } }
-}
-$("#disc-pills").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b && !app.recording) setDiscipline(b.dataset.disc); });
 
 async function toggleRecording() {
   app.recording = !app.recording;
-  $("#disc-pills").classList.toggle("locked", app.recording);
   const btn = $("#btn-record");
   if (app.recording) {
     for (const l of usedLegs()) l.buf = { t: [], rx: [], ax: [], ay: [], az: [], gx: [], gy: [], gz: [] };
@@ -356,16 +348,17 @@ async function saveSession() {
     }
   } else { delete s.rx; }
   if (!s2) delete s.rx;
-  const main = analyzeSamples(s, app.discipline), { turns, analysis } = main;
-  if (s2) legs = { a: legSummary("Lewa", s, app.discipline).info, b: legSummary("Prawa", s2, app.discipline).info };
+  const { turns, analysis } = analyzeAuto(s);                 // jeden tryb: styl rozpoznany automatycznie z lewej nogi
+  const style = analysis.discipline;
+  if (s2) legs = { a: legSummary("Lewa", s, style).info, b: legSummary("Prawa", s2, style).info };
   let gps = null, startEpoch = null;
   if (app.gpsFixes?.length >= 2 && app.recStartEpoch !== null) {
     gps = fixesToColumns(app.gpsFixes);
     startEpoch = app.recStartEpoch - app.recT0;          // epoch odpowiadający t = 0 osi czasu próbek
   }
   app.gpsFixes = null;
-  const id = await app.store.add({ date: new Date().toISOString().slice(0, 19), samples: s, samples2: s2, legs, sync, turns, analysis, gps, startEpoch, discipline: app.discipline });
-  toast(`Zapisano zjazd #${id}: ${analysis.turnCount} skrętów, SPI ${analysis.ssi}${s2 ? " (wskaźniki z lewej nogi)" : ""}`);
+  const id = await app.store.add({ date: new Date().toISOString().slice(0, 19), samples: s, samples2: s2, legs, sync, turns, analysis, gps, startEpoch, discipline: style });
+  toast(`Zapisano zjazd #${id}: rozpoznano ${getDiscipline(style).name}, ${analysis.turnCount} skrętów, SPI ${analysis.ssi}${s2 ? " (wskaźniki z lewej nogi)" : ""}`);
   await openSession(id);
 }
 
@@ -377,7 +370,7 @@ async function renderHistory() {
   $("#st-turns").textContent = list.reduce((a, x) => a + (x.turnCount || 0), 0);
   $("#st-ssi").textContent = list.length ? Math.round(list.reduce((a, x) => a + (x.ssi || 0), 0) / list.length) : 0;
   $("#history-empty").hidden = list.length > 0;
-  $("#history-empty").textContent = all.length ? "Brak zjazdów w tej dyscyplinie." : "Brak zapisanych zjazdów. Nagraj pierwszy w zakładce Trening.";
+  $("#history-empty").textContent = all.length ? "Brak zjazdów w tym stylu." : "Brak zapisanych zjazdów. Nagraj pierwszy w zakładce Trening.";
   $("#history-list").innerHTML = list.map((x) => `
     <button class="session" data-id="${x.id}">
       <div class="meta"><b>Zjazd #${x.id}</b>
@@ -404,11 +397,12 @@ $("#history-list").addEventListener("click", (e) => {
 async function openSession(id) {
   let rec = await app.store.get(id);
   if (!rec) { toast("Ta sesja już nie istnieje."); clearResults(); return; }
-  // sesje zapisane starszą wersją (bez dyscypliny / nowych metryk) przeliczamy raz od nowa
-  if (!rec.discipline || rec.analysis.tempoPct === undefined || rec.turns.some((t) => t.rotationDeg === undefined)) {
-    const d = getDiscipline(rec.discipline).key;
-    const { turns, analysis } = analyzeSamples(rec.samples, d);
-    await app.store.updateAnalysis(id, { discipline: d, analysis, turns });
+  // sesje zapisane starszą wersją (styl wybierany ręcznie przed jazdą / bez nowych metryk) przeliczamy raz w jednym trybie
+  if (!rec.analysis.detected || rec.turns.some((t) => t.rotationDeg === undefined)) {
+    const { turns, analysis } = analyzeAuto(rec.samples);
+    const d = analysis.discipline;
+    const legs = rec.samples2 ? { a: legSummary("Lewa", rec.samples, d).info, b: legSummary("Prawa", rec.samples2, d).info } : undefined;
+    await app.store.updateAnalysis(id, { discipline: d, analysis, turns, legs });
     rec = await app.store.get(id);
   }
   app.openId = id; app.openRecord = rec;
@@ -416,19 +410,25 @@ async function openSession(id) {
   $("#res-empty").hidden = true; $("#res-body").hidden = false;
   $("#res-title").textContent = `Zjazd #${id}`;
   $("#res-sub").textContent = `${fmtDur(a.durationS)} · ${rec.samples.t.length} próbek · ${a.turnCount} skrętów`;
-  $("#res-disc").value = getDiscipline(rec.discipline).key;
+  renderStyleSelect(rec.analysis.detected);
   renderNotes(rec.notes);
   app.results.open(rec, await app.store.list());
   showView("results");
 }
+/** Lista stylu w wynikach: domyślnie „Automatycznie”; ręczny wybór tylko do poprawienia błędnego rozpoznania. */
+function renderStyleSelect(det) {
+  const sel = $("#res-disc"), autoName = getDiscipline(det?.key).name;
+  sel.options[0].textContent = `Automatycznie: ${autoName}`;
+  sel.value = !det || det.auto ? "auto" : det.chosen;
+}
 async function reanalyze(key) {
   if (app.openId == null) return;
-  const d = getDiscipline(key).key;
-  const { turns, analysis } = analyzeSamples(app.openRecord.samples, d);
   const rec = app.openRecord;
+  const { turns, analysis } = analyzeAuto(rec.samples, key === "auto" ? null : key);
+  const d = analysis.discipline;
   const legs = rec.samples2 ? { a: legSummary("Lewa", rec.samples, d).info, b: legSummary("Prawa", rec.samples2, d).info } : undefined;
   await app.store.updateAnalysis(app.openId, { discipline: d, analysis, turns, legs });
-  toast(`Przeliczono jako ${getDiscipline(d).name}: ${analysis.turnCount} skrętów, SPI ${analysis.ssi}`);
+  toast(key === "auto" ? `Rozpoznano: ${getDiscipline(d).name} · ${analysis.turnCount} skrętów, SPI ${analysis.ssi}` : `Przeliczono jako ${getDiscipline(d).name}: ${analysis.turnCount} skrętów, SPI ${analysis.ssi}`);
   await openSession(app.openId);
 }
 $("#res-disc").addEventListener("change", (e) => reanalyze(e.target.value));
@@ -520,7 +520,6 @@ setInterval(renderLive, 150);
 
 (async function init() {
   app.native = await loadNative();             // w aplikacji Androida: natywny BLE i usługa w tle
-  try { setDiscipline(localStorage.getItem("skiperform.discipline") || "carving", false); } catch { setDiscipline("carving", false); }
   renderCalibLabel();
   const { store, persistent } = await openStore();
   app.store = store; app.persistent = persistent;
@@ -542,9 +541,35 @@ function showInfo(el) {
   $("#info-body").innerHTML = sec("Co to jest", d.what) + sec("Skąd się bierze", d.source) + sec("Do czego użyć", d.use) + sec("Na co uważać", d.care) + (hint ? `<p class="hint">${e(hint)}</p>` : "");
   const dlg = $("#dlg-info"); if (!dlg.open) dlg.showModal();
 }
-document.addEventListener("click", (e) => { const t = e.target.closest("[data-info]"); if (t) showInfo(t); });
-// karty na żywo są przerysowywane co 150 ms, więc reagujemy już na dotknięcie (kliknięcie mogłoby zgubić cel)
-for (const sel of [".live-grid"]) document.querySelector(sel)?.addEventListener("pointerdown", (e) => { const t = e.target.closest("[data-info]"); if (t) showInfo(t); });
+// Opis otwiera się dopiero po przytrzymaniu ok. 1 s, więc zwykłe dotknięcie i przewijanie niczego nie otwierają.
+// Ruch palca o więcej niż kilka pikseli (przewijanie, przesuwanie po wykresie) anuluje przytrzymanie.
+const HOLD_MS = 1000;
+const HOLD_MOVE_PX = 10;
+let hold = null, swallowClick = false;   // swallowClick: pomiń „kliknięcie” z puszczenia palca po otwarciu opisu
+function cancelHold() {
+  if (!hold) return;
+  clearTimeout(hold.timer); hold.vis.classList.remove("holding"); hold = null;
+}
+document.addEventListener("pointerdown", (e) => {
+  cancelHold(); swallowClick = false;      // nowe dotknięcie: poprzednie przytrzymanie już nie blokuje kliknięć
+  if (e.button > 0) return;
+  const t = e.target.closest("[data-info]"); if (!t) return;
+  // karty na żywo są przerysowywane co 150 ms: efekt przytrzymania pokazujemy na stałej karcie, a nie na elemencie, który zniknie
+  const vis = t.closest(".livecard") ?? t;
+  vis.style.setProperty("--hold-ms", `${HOLD_MS}ms`);
+  vis.classList.add("holding");
+  hold = { t, vis, x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+    const target = hold.t; cancelHold(); swallowClick = true;
+    try { navigator.vibrate?.(15); } catch { /* brak wibracji */ }
+    showInfo(target);
+  }, HOLD_MS) };
+}, { passive: true });
+document.addEventListener("pointermove", (e) => { if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > HOLD_MOVE_PX) cancelHold(); }, { passive: true });
+for (const ev of ["pointerup", "pointercancel", "dragstart"]) document.addEventListener(ev, cancelHold, { passive: true });
+window.addEventListener("scroll", cancelHold, { passive: true, capture: true });
+// po otwarciu opisu puszczenie palca nie może „kliknąć” w to, co pod spodem; menu przytrzymania przeglądarki wyłączone na kafelkach
+document.addEventListener("click", (e) => { if (swallowClick) { swallowClick = false; e.preventDefault(); e.stopPropagation(); } }, true);
+document.addEventListener("contextmenu", (e) => { if (e.target.closest?.("[data-info]")) e.preventDefault(); });
 document.addEventListener("keydown", (e) => { if (e.key !== "Enter" && e.key !== " ") return; const t = e.target.closest?.("[data-info]"); if (t) { e.preventDefault(); showInfo(t); } });
 $("#info-close").addEventListener("click", () => $("#dlg-info").close());
 $("#dlg-info").addEventListener("click", (e) => { if (e.target.id === "dlg-info") e.target.close(); });

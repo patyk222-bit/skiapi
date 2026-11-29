@@ -2,7 +2,7 @@
 
 export const COLORS = {
   bg: "#121820", grid: "#1f2733", text: "#c7cdd6", muted: "#8b96a5",
-  cyan: "#38bdf8", violet: "#a78bfa", green: "#34d399", amber: "#fbbf24",
+  cyan: "#38bdf8", violet: "#a78bfa", green: "#34d399", amber: "#fbbf24", red: "#f87171",
 };
 
 function fit(canvas) {

@@ -96,6 +96,13 @@ def main():
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
 
+        def hold(loc, ms=1150):
+            """Przytrzymanie palca ~1 s na elemencie (opis otwiera się dopiero po przytrzymaniu)."""
+            loc.scroll_into_view_if_needed()
+            b = loc.bounding_box()
+            page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+            page.mouse.down(); page.wait_for_timeout(ms); page.mouse.up()
+
         def shot(name):
             page.screenshot(path=os.path.join(SHOTS, name + ".png"))
 
@@ -154,7 +161,14 @@ def main():
         expect(page.locator("#route-readout")).to_contain_text("od startu")
         # ---------------- opisy kafelków i odczyt na wykresach ----------------
         page.click(".subtabs button[data-tab=report]")
+        # zwykłe dotknięcie (jak przy przewijaniu) nie otwiera opisu
         page.click("#ring")
+        page.wait_for_timeout(300)
+        expect(page.locator("#dlg-info")).to_be_hidden()
+        # rozpoznany styl jazdy
+        expect(page.locator("#style-card")).to_contain_text("Rozpoznany styl")
+        expect(page.locator("#res-disc")).to_have_value("auto")
+        hold(page.locator("#ring"))
         expect(page.locator("#dlg-info")).to_be_visible()
         expect(page.locator("#info-body")).to_contain_text("Skąd się bierze")
         shot("06_info")
@@ -164,7 +178,7 @@ def main():
         page.mouse.click(box["x"] + box["width"] / 2, box["y"] + 60)
         expect(page.locator("#edge-readout")).to_contain_text("kąt krawędzi")
         page.click(".subtabs button[data-tab=turns]")
-        page.locator("#sym-tiles .tile").first.click()
+        hold(page.locator("#sym-tiles .tile").first)
         expect(page.locator("#dlg-info")).to_be_visible()
         expect(page.locator("#info-val")).to_contain_text("Twoja wartość")
         page.click("#info-close")
@@ -173,7 +187,7 @@ def main():
         for fx in (0.3, 0.45, 0.6, 0.75):
             page.mouse.click(box["x"] + box["width"] * fx, box["y"] + 100)
         expect(page.locator("#hist-readout")).to_contain_text("Przedział")
-        page.locator("#turn-cards .tcell").first.click()
+        hold(page.locator("#turn-cards .tcell").first)
         expect(page.locator("#dlg-info")).to_be_visible()
         page.click("#info-close")
         page.click(".tabbar button[data-view=train]")

@@ -36,13 +36,7 @@
       <p id="ble-warning" class="warn" hidden>Ta przeglądarka nie obsługuje Web Bluetooth. Otwórz stronę w Chrome na telefonie z Androidem (przez https).</p>
     </div>
 
-    <div class="card">
-      <div class="cap">Dyscyplina</div>
-      <div id="disc-pills" class="seg" role="group" aria-label="Dyscyplina">
-        <button data-disc="carving" class="active">Carving</button><button data-disc="gs">GS</button><button data-disc="sl">SL</button>
-      </div>
-      <div id="disc-desc" class="muted tiny"></div>
-    </div>
+    <p class="muted tiny center">Jeden tryb dla każdej jazdy: styl (Carving, GS, SL, Muldy) aplikacja rozpozna sama po zjeździe.</p>
 
     <div id="cal-card" class="card">
       <div class="row gap center">
@@ -72,6 +66,7 @@
       <div class="card livecard" id="live-b" data-leg="b"></div>
     </div>
     <div id="gap" class="gapbar tappable" data-info="live_gap" data-level="muted">Różnica kątów nart: po połączeniu obu czujników</div>
+    <p class="muted tiny center">Przytrzymaj pole ok. 1 s, żeby zobaczyć, co oznacza.</p>
 
     <div class="card basic">
       <div class="cap">Podstawowe dane na żywo</div>
@@ -88,8 +83,8 @@
       <div class="tile tappable" data-info="hist_turns" data-from="val" role="button" tabindex="0"><div class="cap">Skręty</div><div id="st-turns" class="val">0</div></div>
       <div class="tile tappable" data-info="hist_ssi" data-from="val" role="button" tabindex="0"><div class="cap">Śr. SPI</div><div id="st-ssi" class="val">0</div></div>
     </div>
-    <div class="seg" id="hist-filter" role="group" aria-label="Filtr dyscypliny">
-      <button data-f="all" class="active">Wszystkie</button><button data-f="carving">Carving</button><button data-f="gs">GS</button><button data-f="sl">SL</button>
+    <div class="seg" id="hist-filter" role="group" aria-label="Filtr stylu">
+      <button data-f="all" class="active">Wszystkie</button><button data-f="carving">Carving</button><button data-f="gs">GS</button><button data-f="sl">SL</button><button data-f="moguls">Muldy</button>
     </div>
     <div id="history-list" class="list"></div>
     <p id="history-empty" class="muted center">Brak zapisanych zjazdów. Nagraj pierwszy w zakładce Trening.</p>
@@ -108,13 +103,14 @@
       <div id="res-notes" class="note" hidden></div>
 
       <div class="row gap center">
-        <label class="small muted" for="res-disc">Dyscyplina</label>
-        <select id="res-disc"><option value="carving">Carving</option><option value="gs">GS (gigant)</option><option value="sl">SL (slalom)</option></select>
+        <label class="small muted" for="res-disc">Styl</label>
+        <select id="res-disc"><option value="auto">Automatycznie</option><option value="carving">Carving</option><option value="gs">GS (gigant)</option><option value="sl">SL (slalom)</option><option value="moguls">Muldy</option></select>
       </div>
       <div class="subtabs" role="tablist">
         <button data-tab="report" class="active">Raport</button><button data-tab="route">Trasa</button><button data-tab="turns">Skręty</button>
         <button data-tab="signals">Sygnały</button><button data-tab="trend">Trend</button>
       </div>
+      <p class="muted tiny center hold-hint">Przytrzymaj kafelek lub wykres ok. 1 s, żeby zobaczyć opis. Zwykłe dotknięcie nic nie otwiera, więc możesz spokojnie przewijać.</p>
 
       <div id="sub-report" class="subview active">
         <div class="card hero">
@@ -126,11 +122,12 @@
             <div class="ring-text"><b id="ssi-value">0</b><span>SPI</span></div>
           </div>
           <div class="grow">
-            <div class="cap">SkiPerform Index · <span id="disc-label"></span></div>
+            <div class="cap">SkiPerform Index · styl: <span id="disc-label"></span></div>
             <div id="style-label" class="style">—</div>
             <div class="muted small">Przeciętny rekreacyjny narciarz: ok. 100 pkt</div>
           </div>
         </div>
+        <div id="style-card" class="card tappable" data-info="style_auto" role="button" tabindex="0"></div>
         <div class="card"><div class="cap">Rozbicie na kategorie</div><div id="bars"></div></div>
         <div class="card tappable" data-info="edge_gauge" role="button" tabindex="0"><div id="edge-gauge" class="bar"></div></div>
         <div id="tiles" class="tiles two"></div>
@@ -188,7 +185,7 @@
       <div id="sub-trend" class="subview">
         <div class="card chart-card short"><div class="cap pad tappable" data-info="chart_trend" role="button" tabindex="0">Trend SPI między sesjami <span class="i">ⓘ</span></div><canvas id="trend-canvas" class="touch"></canvas></div>
         <div id="trend-readout" class="card small readout"></div>
-        <p id="trend-empty" class="muted tiny center">Nagraj więcej zjazdów, żeby zobaczyć trend. Kolor kropki: niebieski Carving, fioletowy GS, żółty SL.</p>
+        <p id="trend-empty" class="muted tiny center">Nagraj więcej zjazdów, żeby zobaczyć trend. Kolor kropki: niebieski Carving, fioletowy GS, żółty SL, czerwony Muldy.</p>
         <div class="card"><div class="cap">Lewo vs prawo (ten zjazd)</div>
           <div class="table-wrap"><table><thead><tr><th>Strona</th><th>Ile</th><th>Kąt</th><th>Ocena</th><th>Accel</th></tr></thead><tbody id="lr-body"></tbody></table></div></div>
       </div>

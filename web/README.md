@@ -55,5 +55,10 @@ Wzorce zgodności z aplikacją desktopową generuje `python tests/make_web_fixtu
 Ekran Trening pokazuje dla każdej nogi kąt krawędzi, przeciążenie (g), maks. kąt z 8 s, przyspieszenie boczne, pitch i obrót, różnicę kątów nart oraz tabelę podstawowych danych (Hz, próbki, kąt, maks., obciążenie). W Wynikach jest zakładka **Trasa**: widok z góry nitki jazdy z GPS telefonu (kolor = prędkość / kąt krawędzi / kierunek skrętu).
 
 ## Opisy i odczyt na wykresach
-- Dotknięcie dowolnego kafelka, paska kategorii, pola skrętu lub nagłówka wykresu (ⓘ) otwiera okienko: co to jest, skąd się bierze, do czego użyć, na co uważać oraz „Twoja wartość”. Teksty są w `js/info.js`.
+- Przytrzymanie (ok. 1 s) dowolnego kafelka, paska kategorii, pola skrętu lub nagłówka wykresu (ⓘ) otwiera okienko (zwykłe dotknięcie i przewijanie go nie otwierają): co to jest, skąd się bierze, do czego użyć, na co uważać oraz „Twoja wartość”. Teksty są w `js/info.js`.
 - Każdy wykres reaguje na dotyk i przesuwanie palcem: kąt krawędzi (kursor i wartości), histogram (przedział i numery skrętów), trend (zjazd i SPI), nitka jazdy i ślad GPS (czas, dystans, prędkość, kąt, skręt), eksplorator sygnałów.
+
+## Jeden tryb, styl rozpoznawany automatycznie
+Przed jazdą nie wybiera się dyscypliny. Wspólny próg (przechył 8°, skręt od 0,3 s) wykrywa wszystkie skręty, a `detectStyle` (js/analysis.js)
+rozpoznaje styl z mediany czasu skrętu, średniego kąta krawędzi i drgań: Muldy, SL, GS albo Carving. Skręty i oceny liczone są potem z profilem
+tego stylu (js/disciplines.js). W wynikach lista „Styl” pozwala poprawić błędne rozpoznanie; „Automatycznie” przywraca wynik. Progi: `STYLE_RULES`.

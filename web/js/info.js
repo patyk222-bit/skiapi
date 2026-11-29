@@ -3,12 +3,19 @@
 
 export const INFO = {
   // ------------------------------------------------------------ Raport
+  style_auto: {
+    title: "Rozpoznany styl jazdy",
+    what: "Aplikacja ma jeden tryb nagrywania. Po zjeździe sama rozpoznaje, czy to były długie łuki (Carving / GS), krótkie skręty (SL) czy jazda po muldach, i według tego stylu liczy oceny.",
+    source: "Najpierw jeden wspólny próg wykrywa wszystkie skręty (8°, od 0,3 s). Potem liczone są trzy cechy: mediana czasu skrętu, średni maks. kąt krawędzi i poziom drgań. Zasady: Muldy = skręty krótsze niż 1,4 s, kąt poniżej 22° i drgania od 35/100; SL = skręty krótsze niż 1,4 s; GS = łuki 1,4–2,8 s z kątem od 28°; pozostałe = Carving. Pewność zależy od liczby skrętów i od tego, jak daleko cechy leżą od progów.",
+    use: "Styl ustala progi wykrywania skrętów, zakres tempa, wartość odniesienia kąta krawędzi i wagi SPI. Dzięki temu nie musisz nic wybierać przed jazdą, a w Historii możesz filtrować zjazdy po stylu.",
+    care: "To heurystyka do dostrojenia na prawdziwych przejazdach. Przy pewności „niska” (mało skrętów albo cechy blisko progu) sprawdź wynik. Jeśli styl jest zły, wybierz go ręcznie z listy „Styl” u góry wyników: zjazd przeliczy się z tym profilem, a „Automatycznie” przywraca rozpoznanie.",
+  },
   ssi: {
     title: "SkiPerform Index (SPI)",
     what: "Jedna liczba podsumowująca cały zjazd. Około 100 pkt to umowny punkt odniesienia dla przeciętnego rekreacyjnego narciarza; więcej oznacza wyższy wynik.",
-    source: "SPI = 70 + 0,9 × (Balans × w1 + Kontrola krawędzi × w2 + Kształt skrętu × w3 + Rytm × w4). Wagi w1…w4 zależą od dyscypliny: Carving 25/25/30/20 %, GS 20/30/30/20 %, SL 20/20/25/35 %. Cztery składniki widać w „Rozbiciu na kategorie”.",
-    use: "Do porównywania własnych zjazdów między sobą (ten sam stok, ta sama dyscyplina, ten sam montaż czujnika) i do wykresu Trend.",
-    care: "To heurystyka, a nie oficjalna ocena techniki. Wartości odniesienia są punktem startowym i wymagają dostrojenia na prawdziwych przejazdach. Porównuj tylko zjazdy z tą samą dyscypliną.",
+    source: "SPI = 70 + 0,9 × (Balans × w1 + Kontrola krawędzi × w2 + Kształt skrętu × w3 + Rytm × w4). Wagi w1…w4 zależą od rozpoznanego stylu: Carving 25/25/30/20 %, GS 20/30/30/20 %, SL 20/20/25/35 %, Muldy 30/15/20/35 %. Cztery składniki widać w „Rozbiciu na kategorie”.",
+    use: "Do porównywania własnych zjazdów między sobą (ten sam stok, ten sam styl, ten sam montaż czujnika) i do wykresu Trend.",
+    care: "To heurystyka, a nie oficjalna ocena techniki. Wartości odniesienia są punktem startowym i wymagają dostrojenia na prawdziwych przejazdach. Porównuj tylko zjazdy w tym samym stylu (filtr w Historii).",
   },
   cat_balance: {
     title: "Balans",
@@ -19,9 +26,9 @@ export const INFO = {
   },
   cat_edge: {
     title: "Kontrola krawędzi",
-    what: "Jak duży kąt krawędzi osiągasz w stosunku do wartości odniesienia dla wybranej dyscypliny.",
+    what: "Jak duży kąt krawędzi osiągasz w stosunku do wartości odniesienia dla rozpoznanego stylu (Carving 25°, GS 35°, SL 30°, Muldy 20°).",
     source: "Kontrola krawędzi = średni kąt krawędzi ÷ wartość odniesienia × 100 (maks. 100). Odniesienie: Carving 25°, GS 35°, SL 30°.",
-    use: "Do sprawdzenia, jak mocno narty są przechylane na tle celu dyscypliny.",
+    use: "Do sprawdzenia, jak mocno narty są przechylane na tle wartości odniesienia stylu.",
     care: "Kąt jest szacowany z grawitacji na bucie, więc w skręcie zawiera też siły odśrodkowe. Dokładność w literaturze to ok. ±3–4°.",
   },
   cat_shape: {
@@ -33,37 +40,37 @@ export const INFO = {
   },
   cat_rhythm: {
     title: "Rytm",
-    what: "Jak równo następują po sobie skręty (i, w GS/SL, czy mieszczą się w typowym czasie dyscypliny).",
+    what: "Jak równo następują po sobie skręty (i, w GS/SL, czy mieszczą się w typowym czasie skrętu dla rozpoznanego stylu).",
     source: "Rytm = (1 − w) × Stałość + w × Tempo, gdzie Stałość = 100 − (odchylenie standardowe ÷ średnia) czasów między początkami kolejnych skrętów × 100. Waga tempa w: Carving 0, GS 0,3, SL 0,4.",
     use: "Do oceny regularności skrętów, np. na jednostajnym stoku.",
     care: "Przy zmianie nachylenia lub zatrzymaniach rytm naturalnie się rozjeżdża.",
   },
   edge_gauge: {
     title: "Średni kąt krawędzi (miernik)",
-    what: "Ten sam średni kąt krawędzi co w kafelku, pokazany na skali. Biały znacznik to wartość odniesienia dla wybranej dyscypliny.",
+    what: "Ten sam średni kąt krawędzi co w kafelku, pokazany na skali. Biały znacznik to wartość odniesienia dla rozpoznanego stylu.",
     source: "Średnia z największych kątów przechyłu w każdym skręcie. Skala kończy się na 1,6 × wartości odniesienia.",
-    use: "Szybkie porównanie z celem dyscypliny: bliżej znacznika = bliżej wartości odniesienia.",
+    use: "Szybkie porównanie z wartością odniesienia stylu: bliżej znacznika = bliżej wartości odniesienia.",
     care: "Patrz opis „Kąt krawędzi”.",
   },
   turns: {
     title: "Liczba skrętów",
     what: "Ile skrętów wykryła aplikacja w tym zjeździe.",
-    source: "Skręt to okres na jednej krawędzi. Aplikacja liczy kąt przechyłu z grawitacji (wygładzony oknem 0,2 s), a granicę skrętu ustawia, gdy przechył zmienia znak po przekroczeniu progu 10° (z histerezą). Odrzuca skręty krótsze niż minimum dyscypliny: Carving 0,5 s, GS 0,6 s, SL 0,3 s.",
+    source: "Skręt to okres na jednej krawędzi. Aplikacja liczy kąt przechyłu z grawitacji (wygładzony oknem 0,2 s), a granicę skrętu ustawia, gdy przechył zmienia znak po przekroczeniu progu (z histerezą). Najpierw jeden wspólny tryb (próg 8°, skręt od 0,3 s) wykrywa wszystko, żeby rozpoznać styl; potem skręty liczone są z progami rozpoznanego stylu: Carving i GS 10°, SL 10°, Muldy 7°; minimum czasu: Carving 0,5 s, GS 0,6 s, SL 0,3 s, Muldy 0,35 s.",
     use: "Do sprawdzenia poprawności wykrywania: jeśli liczba wygląda źle (np. 0 albo dużo za mało), najczęściej to złe mapowanie osi lub kalibracja.",
-    care: "Bardzo płaskie skręty (poniżej 10°) i pług są wykrywane słabo.",
+    care: "Bardzo płaskie skręty (poniżej progu) i pług są wykrywane słabo.",
   },
   cadence: {
     title: "Kadencja",
     what: "Ile skrętów na minutę wykonujesz.",
     source: "Kadencja = 60 ÷ średni odstęp w sekundach między początkami kolejnych skrętów.",
-    use: "Do porównywania tempa skręcania na różnych stokach i w różnych dyscyplinach (SL zwykle ma wyraźnie wyższą kadencję niż GS).",
+    use: "Do porównywania tempa skręcania na różnych stokach i w różnych stylach (SL zwykle ma wyraźnie wyższą kadencję niż GS).",
     care: "Wymaga co najmniej dwóch skrętów. Przerwy w jeździe zawyżają średni odstęp i zaniżają kadencję.",
   },
   edge_angle: {
     title: "Kąt krawędzi",
     what: "O ile średnio przechylasz narty na krawędź w szczycie skrętu.",
     source: "Dla chwili: kąt = arctg(przyspieszenie boczne ÷ √(przód² + pion²)) z akcelerometru w bucie (po kalibracji osi). Dla skrętu bierzemy największą wartość (wygładzoną 0,2 s), a tu średnią z takich maksimów. Znak: + w prawo, − w lewo.",
-    use: "Do porównywania zjazdów i skrętów w lewo i w prawo oraz do sprawdzenia, jak blisko wartości odniesienia dyscypliny jesteś.",
+    use: "Do porównywania zjazdów i skrętów w lewo i w prawo oraz do sprawdzenia, jak blisko wartości odniesienia stylu jesteś.",
     care: "To oszacowanie z grawitacji, więc w mocnym skręcie wpływają na nie siły odśrodkowe. Prawdziwy kąt narty może się różnić o kilka stopni, a rozróżnienie cięcia od zsuwania wymaga GPS dużej dokładności.",
   },
   pitch: {
@@ -74,10 +81,10 @@ export const INFO = {
     care: "Wynik ma sens dopiero po kalibracji („Osie automatycznie…” i „Kalibruj”). Wartość rzędu kilkudziesięciu stopni zwykle znaczy, że osie lub kalibracja nie zostały ustawione, a nie że but jest tak pochylony.",
   },
   tempo: {
-    title: "Tempo (dyscyplina)",
-    what: "Czy czasy Twoich skrętów mieszczą się w typowym zakresie dla wybranej dyscypliny.",
-    source: "Dla każdego skrętu: 100, jeśli czas mieści się w zakresie (GS 1,4–2,8 s, SL 0,7–1,4 s), a poza zakresem spada do 0 przy odchyleniu o połowę. Tempo to średnia ze wszystkich skrętów. Carving nie ma zakresu, więc zawsze daje 100.",
-    use: "Do sprawdzenia, czy zjazd mieści się w „długości łuku” danej dyscypliny.",
+    title: "Tempo (styl)",
+    what: "Czy czasy Twoich skrętów mieszczą się w typowym zakresie dla rozpoznanego stylu.",
+    source: "Dla każdego skrętu: 100, jeśli czas mieści się w zakresie (GS 1,4–2,8 s, SL 0,7–1,4 s, Muldy 0,5–1,2 s), a poza zakresem spada do 0 przy odchyleniu o połowę. Tempo to średnia ze wszystkich skrętów. Carving nie ma zakresu, więc zawsze daje 100.",
+    use: "Do sprawdzenia, czy zjazd mieści się w „długości łuku” rozpoznanego stylu.",
     care: "Zakresy są orientacyjne. Zależą od stoku, prędkości i tyczkowania.",
   },
   edge_change: {
@@ -202,7 +209,7 @@ export const INFO = {
   // ------------------------------------------------------------ Historia / Trend
   hist_runs: { title: "Przejazdy", what: "Liczba zapisanych zjazdów w wybranym filtrze.", source: "Liczba zjazdów w pamięci aplikacji.", use: "Do orientacji, ile danych masz.", care: "Dane są w pamięci przeglądarki/aplikacji; eksportuj je do CSV." },
   hist_turns: { title: "Skręty (suma)", what: "Łączna liczba skrętów z zapisanych zjazdów.", source: "Suma liczby skrętów z listy zjazdów.", use: "Do orientacji w ilości jazdy.", care: "Zależy od jakości wykrywania w każdym zjeździe." },
-  hist_ssi: { title: "Średni SPI", what: "Średni SkiPerform Index z wyświetlanych zjazdów.", source: "Średnia arytmetyczna SPI.", use: "Do ogólnego porównania okresów.", care: "Mieszanie dyscyplin zaciera sens. Użyj filtra dyscypliny." },
+  hist_ssi: { title: "Średni SPI", what: "Średni SkiPerform Index z wyświetlanych zjazdów.", source: "Średnia arytmetyczna SPI.", use: "Do ogólnego porównania okresów.", care: "Mieszanie stylów zaciera sens. Użyj filtra stylu." },
   // ------------------------------------------------------------ Wykresy
   chart_edge: {
     title: "Wykres: kąt krawędzi w czasie",
@@ -222,8 +229,8 @@ export const INFO = {
     title: "Wykres: trend SPI",
     what: "SPI kolejnych zjazdów (do 10 ostatnich). Kolor kropki: niebieski Carving, fioletowy GS, żółty SL.",
     source: "Wartość SPI zapisanych zjazdów w kolejności czasu. Linia przerywana to 100 pkt.",
-    use: "Do obserwowania zmian między zjazdami. Dotknij kropki, żeby zobaczyć zjazd, datę i dyscyplinę.",
-    care: "Porównuj zjazdy w tej samej dyscyplinie i na podobnym stoku.",
+    use: "Do obserwowania zmian między zjazdami. Dotknij kropki, żeby zobaczyć zjazd, datę i styl.",
+    care: "Porównuj zjazdy w tym samym stylu i na podobnym stoku.",
   },
   chart_route: {
     title: "Rzut z góry: nitka jazdy",

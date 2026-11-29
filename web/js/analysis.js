@@ -1,7 +1,7 @@
 // analysis.js — port data_analysis.py (te same reguły i progi co w aplikacji desktopowej).
 // Czysty JavaScript bez zależności: działa w przeglądarce i w Node (testy zgodności z Pythonem).
 
-import { getDiscipline, tempoScore } from "./disciplines.js";
+import { getDiscipline, tempoScore, AUTO_DETECT, DISCIPLINES } from "./disciplines.js";
 import { smooth } from "./series.js";
 
 export const G = 9.81;
@@ -299,7 +299,63 @@ export function analyzeSamples(s, discipline = null) {
   const gyrF = movingAverage(s.gz, 5);
   const sax = smooth(s.ax, s.t, 0.2), say = smooth(s.ay, s.t, 0.2), saz = smooth(s.az, s.t, 0.2);
   const tilt = sax.map((x, i) => tiltAngleDeg(x, say[i], saz[i]));
-  const turns = detectTurns(s.t, tilt, accF, 0.5, 15, d, TILT_MIN_DEG);
+  const turns = detectTurns(s.t, tilt, accF, 0.5, 15, d, d.tiltMinDeg ?? TILT_MIN_DEG);
   refineTurns(turns, s.t, s.ax, s.ay, s.az, s.gy);
   return { turns, analysis: fullSessionAnalysis(s.t, s.ax, s.ay, s.az, gyrF, turns, s.gy, d) };
+}
+
+// ---------------------------------------------------------------- jeden tryb: automatyczne rozpoznanie stylu
+const median = (a) => { if (!a.length) return 0; const b = [...a].sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+
+// Progi rozpoznawania (heurystyka do dostrojenia na prawdziwych przejazdach).
+export const STYLE_RULES = { shortTurnS: 1.4, longTurnS: 2.8, gsEdgeDeg: 28, mogulsEdgeDeg: 22, mogulsVibration: 35, minTurns: 4 };
+
+/**
+ * Rozpoznaje styl z cech zjazdu: mediana czasu skrętu, średni maks. kąt krawędzi i poziom drgań.
+ * Muldy = krótkie skręty + małe kąty + dużo drgań; SL = krótkie skręty; GS = długie łuki z dużym kątem; reszta = Carving.
+ */
+export function detectStyle({ turnCount, medianTurnS, avgEdgeDeg, vibration }) {
+  const R = STYLE_RULES, f1 = (v) => v.toFixed(1).replace(".", ",");
+  const facts = `mediana skrętu ${f1(medianTurnS)} s, średni kąt ${f1(avgEdgeDeg)}°, drgania ${Math.round(vibration)}/100`;
+  if (turnCount < R.minTurns) return { key: "carving", confidence: "niska", reason: `Za mało skrętów (${turnCount}), żeby rozpoznać styl: przyjęto Carving.`, facts };
+  let key, reason, margin;
+  if (medianTurnS < R.shortTurnS && avgEdgeDeg < R.mogulsEdgeDeg && vibration >= R.mogulsVibration) {
+    key = "moguls"; reason = "Krótkie skręty, małe kąty krawędzi i dużo drgań (uderzenia o muldy).";
+    margin = Math.min((R.shortTurnS - medianTurnS) / 0.3, (R.mogulsEdgeDeg - avgEdgeDeg) / 5, (vibration - R.mogulsVibration) / 10);
+  } else if (medianTurnS < R.shortTurnS) {
+    key = "sl"; reason = `Krótkie skręty (poniżej ${f1(R.shortTurnS)} s), jak w slalomie.`;
+    margin = (R.shortTurnS - medianTurnS) / 0.3;
+  } else if (medianTurnS <= R.longTurnS && avgEdgeDeg >= R.gsEdgeDeg) {
+    key = "gs"; reason = `Długie łuki (${f1(R.shortTurnS)}–${f1(R.longTurnS)} s) z dużym kątem krawędzi, jak w gigancie.`;
+    margin = Math.min((medianTurnS - R.shortTurnS) / 0.3, (avgEdgeDeg - R.gsEdgeDeg) / 5);
+  } else {
+    key = "carving"; reason = medianTurnS > R.longTurnS ? "Bardzo długie, swobodne łuki." : "Średnie i długie łuki z umiarkowanym kątem krawędzi.";
+    margin = medianTurnS > R.longTurnS ? (medianTurnS - R.longTurnS) / 0.5 : Math.min((medianTurnS - R.shortTurnS) / 0.3, (R.gsEdgeDeg - avgEdgeDeg) / 5);
+  }
+  const confidence = turnCount < 8 || margin < 0.5 ? "niska" : margin < 1.5 ? "średnia" : "wysoka";
+  return { key, confidence, reason, facts };
+}
+
+/**
+ * Analiza w jednym trybie: (1) wykrycie skrętów progiem łapiącym wszystkie style, (2) rozpoznanie stylu,
+ * (3) ostateczne skręty i oceny z profilem rozpoznanego stylu. forcedKey = ręcznie wybrany styl (bez rozpoznawania).
+ */
+export function analyzeAuto(s, forcedKey = null) {
+  const accF = movingAverage(s.ax, 5);
+  const sax = smooth(s.ax, s.t, 0.2), say = smooth(s.ay, s.t, 0.2), saz = smooth(s.az, s.t, 0.2);
+  const tilt = sax.map((x, i) => tiltAngleDeg(x, say[i], saz[i]));
+  const rough = detectTurns(s.t, tilt, accF, AUTO_DETECT.minTurnDuration, 15, null, AUTO_DETECT.tiltMinDeg);
+  refineTurns(rough, s.t, s.ax, s.ay, s.az, s.gy);
+  const features = {
+    turnCount: rough.length,
+    medianTurnS: median(rough.map((t) => t.endT - t.startT)),
+    avgEdgeDeg: rough.length ? mean(rough.map((t) => t.maxEdgeAngle)) : 0,
+    vibration: computeVibration(s.az),
+  };
+  const auto = detectStyle(features);
+  const key = forcedKey && DISCIPLINES[forcedKey] ? forcedKey : auto.key;
+  const { turns, analysis } = analyzeSamples(s, key);
+  analysis.detected = { ...auto, auto: !forcedKey || forcedKey === auto.key, chosen: key, features: {
+    turnCount: features.turnCount, medianTurnS: pyRound(features.medianTurnS, 2), avgEdgeDeg: pyRound(features.avgEdgeDeg, 1), vibration: features.vibration } };
+  return { turns, analysis };
 }

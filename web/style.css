@@ -172,7 +172,12 @@ canvas.route { height:420px; }
 #cal-card .row { flex-wrap:wrap; } #cal-card #cal-label { flex:1 1 100%; }
 #cal-card .btn.compact { flex:1 1 30%; }
 
-.tappable { cursor:pointer; -webkit-tap-highlight-color:transparent; } .tappable:active { filter:brightness(1.2); }
+.tappable { cursor:pointer; -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; position:relative; }
+/* przytrzymanie: pasek u dołu kafelka wypełnia się przez ok. 1 s, potem otwiera się opis */
+.holding::after { content:""; position:absolute; left:0; bottom:0; height:3px; width:100%; background:var(--cyan); border-radius:0 0 12px 12px;
+  transform-origin:left; animation:holdfill var(--hold-ms, 1000ms) linear forwards; pointer-events:none; }
+@keyframes holdfill { from { transform:scaleX(0); } to { transform:scaleX(1); } }
+.livecard { position:relative; }
 .cap .i { color:var(--cyan); font-size:12px; margin-left:4px; }
 canvas.touch { touch-action:pan-y; } .readout { min-height:20px; line-height:1.5; }
 #dlg-info { width:min(100vw,560px); max-height:82vh; margin:auto auto 0; border-radius:18px 18px 0 0; overflow:auto; }

@@ -139,6 +139,16 @@ export class ResultsView {
     ring.style.stroke = COLOR[scoreClass(ssiPct(a.ssi))];
     $("#style-label").textContent = a.styleLabel;
     $("#disc-label").textContent = d.name;
+    const det = a.detected;
+    if (det) {
+      const conf = { wysoka: "var(--green)", średnia: "var(--amber)", niska: "var(--red)" }[det.confidence] ?? "var(--muted)";
+      $("#style-card").innerHTML = `<div class="cap">${det.auto ? "Rozpoznany styl" : "Styl wybrany ręcznie"} <span class="i">ⓘ</span></div>
+        <div class="style">${esc(d.name)}</div>
+        <div class="small">${esc(det.auto ? det.reason : `Automatycznie rozpoznano: ${getDiscipline(det.key).name}. ${det.reason}`)}</div>
+        <div class="muted tiny">${esc(det.facts)} · pewność: <b style="color:${conf}">${esc(det.confidence)}</b></div>`;
+      $("#style-card").dataset.val = `${d.name} (pewność ${det.confidence})`;
+    }
+    $("#style-card").hidden = !det;
     $("#bars").innerHTML = [["⚖️ Balans", a.balancePct, "cat_balance"], ["📐 Kontrola krawędzi", a.edgePct, "cat_edge"], ["〰️ Kształt skrętu", a.turnShapePct, "cat_shape"], ["🥁 Rytm", a.rhythmPct, "cat_rhythm"]]
       .map(([l, v, k]) => `<div class="bar tappable" data-info="${k}" data-val="${v}%" role="button" tabindex="0"><div class="top"><span>${l}</span><span class="muted">${v}%</span></div><div class="track"><div class="fill ${scoreClass(v)}" style="width:${v}%"></div></div></div>`).join("");
     // wskaźnik kąta krawędzi względem wartości odniesienia dyscypliny
@@ -149,7 +159,7 @@ export class ResultsView {
     $("#tiles").innerHTML = [
       tile("Liczba skrętów", a.turnCount, "", "", "turns"), tile("Kadencja", a.cadencePerMin.toFixed(1), "/min", "var(--cyan)", "cadence"),
       tile("Kąt krawędzi", a.avgEdgeAngle.toFixed(1), "°", "", "edge_angle"), tile("Pozycja przód/tył", (a.pitchDeg + 0).toFixed(1), "°", "var(--amber)", "pitch"),
-      tile("Tempo (dyscyplina)", a.tempoPct ?? "—", "/100", "var(--violet)", "tempo"), tile("Zmiana krawędzi", a.edgeChangeDps ?? "—", "°/s", "var(--cyan)", "edge_change"),
+      tile("Tempo (styl)", a.tempoPct ?? "—", "/100", "var(--violet)", "tempo"), tile("Zmiana krawędzi", a.edgeChangeDps ?? "—", "°/s", "var(--cyan)", "edge_change"),
       tile("Symetria", a.symmetry, "/100", "", "symmetry"), tile("Poziom drgań", a.vibration, "/100", "var(--red)", "vibration"),
     ].join("");
     $("#gps-card").hidden = !this.gpsSummary;
@@ -208,7 +218,7 @@ export class ResultsView {
     }
     $("#turn-count").textContent = turns.length;
     $("#turn-cards").innerHTML = turns.length ? turns.map((tu, i) => this.turnCard(tu, i)).join("")
-      : `<p class="muted center">Nie wykryto skrętów. Spróbuj innej dyscypliny (np. Carving) lub sprawdź mapowanie osi.</p>`;
+      : `<p class="muted center">Nie wykryto skrętów. Spróbuj wybrać styl ręcznie (lista „Styl” u góry) lub sprawdź mapowanie osi.</p>`;
   }
   turnCard(tu, i) {
     const m = this.metrics[i], g = this.tg?.[i], right = tu.direction === "right";
@@ -313,7 +323,7 @@ export class ResultsView {
   }
   drawTrendTab() {
     const list = this.history.slice().reverse().slice(-10);
-    const col = { carving: COLORS.cyan, gs: COLORS.violet, sl: COLORS.amber };
+    const col = { carving: COLORS.cyan, gs: COLORS.violet, sl: COLORS.amber, moguls: COLORS.red };
     this.trendList = list;
     this.trendLayout = drawTrend($("#trend-canvas"), list.map((s) => s.date.slice(5, 10)), list.map((s) => s.ssi || 0), list.map((s) => col[s.discipline] ?? COLORS.green), this.trendSel);
     this.renderTrendReadout();
