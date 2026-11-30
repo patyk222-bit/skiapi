@@ -36,7 +36,6 @@
       <p id="ble-warning" class="warn" hidden>Ta przeglądarka nie obsługuje Web Bluetooth. Otwórz stronę w Chrome na telefonie z Androidem (przez https).</p>
     </div>
 
-    <p class="muted tiny center">Jeden tryb dla każdej jazdy: styl (Carving, GS, SL, Muldy) aplikacja rozpozna sama po zjeździe.</p>
 
     <div id="cal-card" class="card">
       <div class="row gap center">
@@ -49,18 +48,15 @@
 
     <div id="gps-train-card" class="card">
       <div class="row gap center">
-        <label class="grow small"><input type="checkbox" id="use-gps" checked> GPS z telefonu (prędkość, promień skrętu)</label>
+        <label class="grow small"><input type="checkbox" id="use-gps" checked> GPS z telefonu</label>
       </div>
-      <div id="gps-label" class="muted tiny">GPS włączy się przy rozpoczęciu treningu.</div>
-      <div class="muted tiny">Przed startem aplikacja sprawdzi, czy lokalizacja telefonu jest włączona.</div>
+      <div id="gps-label" class="muted tiny"></div>
     </div>
 
     <div id="alert-card" class="card">
       <div class="cap">Alarm rozłączenia czujnika</div>
-      <label class="chk"><input type="checkbox" id="alert-notify" checked> Powiadomienie na telefonie (także przy zgaszonym ekranie)</label>
+      <label class="chk"><input type="checkbox" id="alert-notify" checked> Powiadomienie na telefonie</label>
       <label class="chk"><input type="checkbox" id="alert-sound" checked> Sygnał dźwiękowy i wibracja</label>
-      <div class="row gap center"><button id="btn-alert-test" class="btn secondary compact">Test alarmu</button>
-        <span class="muted tiny grow">Alarm włącza się, gdy połączony czujnik zgubi połączenie; podczas nagrywania powtarza się co minutę, aż czujnik wróci.</span></div>
     </div>
 
     <div class="card timer-card">

@@ -340,7 +340,7 @@ async function gpsPreflight() {
     const choice = await askGps(r);
     if (choice === "retry") continue;
     if (choice === "nogps") { $("#use-gps").checked = false; label.textContent = "Trening bez GPS (wyłączone przed startem)."; return true; }
-    label.textContent = "GPS włączy się przy rozpoczęciu treningu."; renderConn();
+    label.textContent = ""; renderConn();
     return false;
   }
 }
@@ -373,7 +373,7 @@ async function stopGps() {
   app.gps = null;
   if (app.native) await app.native.stopRecordingService();
   $("#use-gps").disabled = false;
-  $("#gps-label").textContent = "GPS włączy się przy rozpoczęciu treningu.";
+  $("#gps-label").textContent = "";
   return fixes;
 }
 
@@ -593,7 +593,6 @@ setInterval(renderLive, 150);
     if (e.target.checked && !(await app.alerts.requestPermission())) toast("Brak zgody na powiadomienia: włącz je w ustawieniach telefonu dla SkiPerform.", 6000);
   });
   $("#alert-sound").addEventListener("change", (e) => app.alerts.setSettings({ sound: e.target.checked }));
-  $("#btn-alert-test").addEventListener("click", async () => { if (app.alerts.settings.notify) await app.alerts.requestPermission(); app.alerts.test(); });
   document.addEventListener("pointerdown", () => app.alerts.unlockAudio(), { once: true, passive: true });   // dźwięk wymaga gestu
 }
 

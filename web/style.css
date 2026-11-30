@@ -1,7 +1,9 @@
 :root {
   --bg:#0b0f14; --card:#121820; --card2:#161d26; --border:#1f2733; --text:#e5e7eb; --muted:#8b96a5;
   --cyan:#38bdf8; --green:#34d399; --amber:#fbbf24; --red:#f87171; --violet:#a78bfa;
-  --safe-b: env(safe-area-inset-bottom, 0px);
+  /* Android 15+ rysuje aplikację pod paskiem stanu: Capacitor podaje wcięcia przez env() (WebView 140+) albo --safe-area-inset-* */
+  --safe-t: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --safe-b: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin:0; background:var(--bg); color:var(--text);
@@ -13,7 +15,7 @@ h2 { font-size:17px; margin:0 0 6px; }
 .ok { color:var(--green); } .bad { color:var(--red); }
 .center { text-align:center; } .grow { flex:1; min-width:0; }
 
-.topbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px;
+.topbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:calc(12px + var(--safe-t)) 16px 12px;
   position:sticky; top:0; background:rgba(11,15,20,.92); backdrop-filter:blur(8px); z-index:5; }
 .brand { display:flex; align-items:center; gap:10px; }
 .brand img { border-radius:10px; }
