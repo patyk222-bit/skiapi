@@ -185,3 +185,6 @@ canvas.touch { touch-action:pan-y; } .readout { min-height:20px; line-height:1.5
 .info-val { margin:10px 0; padding:8px 12px; border-radius:10px; background:var(--bg); border:1px solid var(--border); font-size:15px; }
 .info-body h3 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--cyan); margin:14px 0 4px; } .info-body p { margin:0; line-height:1.5; font-size:14px; }
 .info-body .hint { margin-top:12px; padding:8px 12px; border-radius:10px; background:rgba(251,191,36,.12); border:1px solid var(--amber); }
+
+.gps-dlg-icon { font-size:30px; text-align:center; } #dlg-gps h2 { text-align:center; margin:6px 0 8px; }
+#alert-card .row { margin-top:6px; }

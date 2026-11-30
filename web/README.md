@@ -62,3 +62,9 @@ Ekran Trening pokazuje dla każdej nogi kąt krawędzi, przeciążenie (g), maks
 Przed jazdą nie wybiera się dyscypliny. Wspólny próg (przechył 8°, skręt od 0,3 s) wykrywa wszystkie skręty, a `detectStyle` (js/analysis.js)
 rozpoznaje styl z mediany czasu skrętu, średniego kąta krawędzi i drgań: Muldy, SL, GS albo Carving. Skręty i oceny liczone są potem z profilem
 tego stylu (js/disciplines.js). W wynikach lista „Styl” pozwala poprawić błędne rozpoznanie; „Automatycznie” przywraca wynik. Progi: `STYLE_RULES`.
+
+## Sprawdzenie GPS i alarm rozłączenia
+- Przed startem treningu (gdy włączony „GPS z telefonu”) aplikacja odczytuje pozycję. W Androidzie wtyczka Geolocation pokazuje wtedy systemowe
+  okno Google „Włącz lokalizację urządzenia”; gdy ktoś je odrzuci albo nie ma zgody, pojawia się okno aplikacji (Włącz / Bez GPS / Anuluj).
+- `js/alerts.js`: gdy połączony czujnik zgubi połączenie, na ekranie gra sygnał + wibracja, a w tle przychodzi powiadomienie
+  (kanał „Rozłączenie czujnika”, natywne @capacitor/local-notifications). Podczas nagrywania alarm powtarza się co minutę (maks. 5 razy).

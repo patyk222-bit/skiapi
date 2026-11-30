@@ -8,6 +8,7 @@ import { KeepAwake } from "@capacitor-community/keep-awake";
 import { ForegroundService, ServiceType } from "@capawesome-team/capacitor-android-foreground-service";
 import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
+import { LocalNotifications } from "@capacitor/local-notifications";
 import { BleClient } from "./ble.js";
 import { SERVICE_UUID, CHAR_UUID } from "./signal.js";
 
@@ -81,6 +82,24 @@ export const geolocation = {
   clearWatch(idPromise) { Promise.resolve(idPromise).then((id) => Geolocation.clearWatch({ id })).catch(() => {}); },
 };
 
+/**
+ * Sprawdzenie przed treningiem, czy lokalizacja działa. getCurrentPosition z wysoką dokładnością sam pyta o zgodę,
+ * a gdy lokalizacja telefonu jest wyłączona, pokazuje systemowe okno Google „Włącz lokalizację urządzenia”
+ * (to samo co w Mapach Google). Zwraca { ok, reason?: "off" | "denied" | "error", note? }.
+ */
+export async function ensureLocation() {
+  try {
+    await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 10000, maximumAge: 300000 });
+    return { ok: true, note: "Lokalizacja włączona." };
+  } catch (e) {
+    const code = String(e?.code ?? "");
+    if (code.endsWith("0003")) return { ok: false, reason: "denied" };                      // brak zgody
+    if (/00(07|09|16|17)$/.test(code)) return { ok: false, reason: "off" };                // lokalizacja wyłączona / odrzucone okno
+    if (code.endsWith("0010")) return { ok: true, note: "Lokalizacja włączona, GPS jeszcze szuka sygnału (wyjdź na otwartą przestrzeń)." };
+    return { ok: false, reason: "error", message: e?.message ?? String(e) };
+  }
+}
+
 export async function requestLocationPermission() {
   try {
     const st = await Geolocation.requestPermissions({ permissions: ["location"] });
@@ -115,4 +134,36 @@ export async function stopRecordingService() {
 export async function saveText(name, text) {
   const { uri } = await Filesystem.writeFile({ path: name, data: text, directory: Directory.Cache, encoding: Encoding.UTF8 });
   await Share.share({ title: name, url: uri, dialogTitle: "Zapisz lub wyślij plik" });
+}
+
+// ---------------------------------------------------------------- powiadomienia (alarm rozłączenia czujnika)
+let channelsReady = null;
+async function ensureChannels() {
+  channelsReady ??= (async () => {
+    try {
+      await LocalNotifications.createChannel({ id: "sensor-alarm", name: "Rozłączenie czujnika", description: "Alarm, gdy czujnik na bucie zgubi połączenie",
+        importance: 5, visibility: 1, vibration: true, lights: true, lightColor: "#38bdf8" });
+      await LocalNotifications.createChannel({ id: "sensor-quiet", name: "Stan czujników (bez dźwięku)", description: "Informacje o ponownym połączeniu",
+        importance: 2, visibility: 1, vibration: false });
+    } catch (e) { console.warn("kanały powiadomień", e); }
+  })();
+  return channelsReady;
+}
+
+export async function requestNotifyPermission() {
+  try {
+    let p = await LocalNotifications.checkPermissions();
+    if (p.display !== "granted") p = await LocalNotifications.requestPermissions();
+    await ensureChannels();
+    return p.display === "granted";
+  } catch { return false; }
+}
+
+export async function notify({ id, title, body, sound = true }) {
+  await ensureChannels();
+  await LocalNotifications.schedule({ notifications: [{ id, title, body, channelId: sound ? "sensor-alarm" : "sensor-quiet", smallIcon: "ic_stat_skiperform", autoCancel: true }] });
+}
+
+export async function cancelNotify(id) {
+  try { await LocalNotifications.cancel({ notifications: [{ id }] }); } catch { /* nie było */ }
 }

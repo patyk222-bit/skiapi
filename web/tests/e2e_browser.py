@@ -67,7 +67,8 @@ FAKE_BLE = r"""
   let wid = 0, k = 0;
   const geo = { watchPosition: (ok) => { const id = ++wid; geo["t" + id] = setInterval(() => { k++;
       ok({ timestamp: Date.now(), coords: { latitude: 46 - k * 0.00015, longitude: 11 + 0.0003 * Math.sin(k / 2), speed: 5 + k * 0.5, altitude: 2000 - k * 5, accuracy: 4 } }); }, 1000); return id; },
-    clearWatch: (id) => clearInterval(geo["t" + id]) };
+    clearWatch: (id) => clearInterval(geo["t" + id]),
+    getCurrentPosition: (ok, err) => setTimeout(() => fake.gpsOff ? err({ code: 2, message: "off" }) : ok({ timestamp: Date.now(), coords: { latitude: 46, longitude: 11, accuracy: 5 } }), 50) };
   Object.defineProperty(navigator, "geolocation", { configurable: true, value: geo });
 })();
 """
@@ -131,7 +132,16 @@ def main():
         shot("02_live_two_legs")
 
         page.evaluate("window.__fake.mode = 'ride'")
+        # lokalizacja wyłączona: przed startem okno „Włącz lokalizację urządzenia”, trening jeszcze nie rusza
+        page.evaluate("window.__fake.gpsOff = true")
         page.click("#btn-record")
+        expect(page.locator("#dlg-gps")).to_be_visible()
+        expect(page.locator("#gps-dlg-title")).to_have_text("Włącz lokalizację urządzenia")
+        assert page.inner_text("#btn-record") == "Rozpocznij trening"
+        shot("03a_gps_off")
+        page.evaluate("window.__fake.gpsOff = false")
+        page.click("#gps-dlg-ok")                    # „Włącz” -> ponowne sprawdzenie, tym razem OK
+        expect(page.locator("#btn-record")).to_have_text("Zakończ i zapisz trening")
         page.wait_for_timeout(11000)
         assert page.inner_text("#timer") >= "00:10"
         shot("03_recording")
@@ -244,8 +254,10 @@ def main():
         connects = page.evaluate("window.__fake.connects")
         page.evaluate("window.__fake.mode = 'rest'; window.__fake.drop(1)")
         expect(page.locator("#conn-status")).to_contain_text("1/2", timeout=3000)
+        expect(page.locator("#toast")).to_contain_text("Czujnik rozłączony")      # alarm rozłączenia
         shot("07_ble_lost")
         expect(page.locator("#conn-status")).to_contain_text("Obie nogi połączone", timeout=6000)
+        expect(page.locator("#toast")).to_contain_text("połączony ponownie")
         assert page.evaluate("window.__fake.connects") == connects + 1
 
         # krótki zjazd: dane dwóch nóg zapisane

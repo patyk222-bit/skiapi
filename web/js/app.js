@@ -8,6 +8,7 @@ import { INFO, dynamicHint } from "./info.js";
 import { ResultsView, scoreClass, ssiPct } from "./results.js";
 import { alignLegs } from "./sync.js";
 import { analyzeSamples, analyzeAuto } from "./analysis.js";
+import { Alerts } from "./alerts.js";
 import { openStore, samplesToCsv } from "./store.js";
 import { GpsRecorder, fixesToColumns } from "./gps.js";
 import { loadNative } from "./platform.js";
@@ -40,6 +41,8 @@ const app = {
 };
 app.legs = { a: new Leg("a", "Lewa"), b: new Leg("b", "Prawa") };
 const cur = () => app.legs[app.curId];
+app.alerts = new Alerts({ isRecording: () => app.recording, toast: (m) => toast(m, 6000) });
+const alertLeg = (leg) => ({ id: leg.id, label: leg.label, name: LEG_NAMES[leg.id] });
 const usedLegs = () => [app.legs.a, app.legs.b];
 // pola „bieżącej nogi” (wybranej zakładką) — reszta kodu działa na nich jak dawniej na pojedynczym czujniku
 for (const k of ["source", "active", "streaming", "calibration", "calibBuf", "buf"]) {
@@ -120,7 +123,13 @@ function createSource(leg) {
     deviceName: LEG_NAMES[leg.id],
     onSample: (raw) => onSample(raw, leg),
     onMessage: (m) => { leg.detail = m; if (leg === cur()) $("#conn-detail").textContent = m; },
-    onState: (st) => { if (leg.active || st === "stopped") setStatus(st, leg); },
+    onState: (st) => {
+      const prev = leg.state;
+      if (leg.active || st === "stopped") setStatus(st, leg);
+      // alarm: połączony czujnik zgubił połączenie (nie przy rozłączeniu przyciskiem) / wrócił
+      if (leg.active && prev === "streaming" && st === "disconnected") app.alerts.sensorLost(alertLeg(leg));
+      else if (leg.active && st === "streaming") app.alerts.sensorBack(alertLeg(leg));
+    },
     onStats: (r, l) => { leg.detail = `Odebrane pakiety: ${r}${l ? ` · zgubione: ${l}` : ""}`; if (leg === cur()) $("#conn-detail").textContent = leg.detail; },
   });
 }
@@ -142,6 +151,7 @@ async function toggleConnection() {
       toast(`To urządzenie jest już podłączone jako ${other.label.toLowerCase()} noga. Wybierz drugi czujnik.`, 5000); return;
     }
     requestWakeLock();
+    if (app.alerts.settings.notify) app.alerts.requestPermission();      // zgoda na alarm rozłączenia (Android 13+)
   } catch (e) {
     toast(e.message || String(e), 5000);
     afterDisconnect(leg);
@@ -151,6 +161,7 @@ async function toggleConnection() {
 async function disconnect() {
   if (app.recording) await toggleRecording();
   const leg = cur();
+  app.alerts.clear(alertLeg(leg));
   leg.source?.stop();
   afterDisconnect(leg);
 }
@@ -274,6 +285,7 @@ $("#dlg-wiz").addEventListener("close", () => { app.wiz = null; updateCalibButto
 // ---------------------------------------------------------------- nagrywanie
 
 async function toggleRecording() {
+  if (!app.recording && !(await gpsPreflight())) return;    // przed startem: czy lokalizacja jest włączona
   app.recording = !app.recording;
   const btn = $("#btn-record");
   if (app.recording) {
@@ -290,6 +302,46 @@ async function toggleRecording() {
     btn.textContent = "Rozpocznij trening"; btn.classList.remove("rec");
     updateCalibButton(); renderConn();
     await saveSession();
+  }
+}
+
+// ---------------------------------------------------------------- sprawdzenie lokalizacji przed treningiem
+/** W przeglądarce: jedna próba odczytu pozycji; kod 1 = brak zgody, 2 = lokalizacja niedostępna (zwykle wyłączona). */
+function webLocationCheck() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) { resolve({ ok: false, reason: "error", message: "Ta przeglądarka nie udostępnia GPS." }); return; }
+    navigator.geolocation.getCurrentPosition(() => resolve({ ok: true, note: "Lokalizacja włączona." }),
+      (e) => resolve(e.code === 1 ? { ok: false, reason: "denied" } : e.code === 3 ? { ok: true, note: "Lokalizacja włączona, GPS jeszcze szuka sygnału." } : { ok: false, reason: "off" }),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 300000 });
+  });
+}
+const GPS_TEXT = {
+  off: ["Włącz lokalizację urządzenia", "Lokalizacja telefonu jest wyłączona. Bez niej trening nagra się bez prędkości, nitki jazdy i promienia skrętu. Dotknij „Włącz”, a telefon zapyta o włączenie lokalizacji (albo włącz ją w szybkich ustawieniach, przesuwając pasek u góry ekranu w dół)."],
+  denied: ["Brak zgody na lokalizację", "SkiPerform nie ma zgody na lokalizację. Otwórz Ustawienia telefonu → Aplikacje → SkiPerform → Uprawnienia → Lokalizacja i wybierz „Zezwalaj tylko podczas używania aplikacji” (najlepiej z dokładną lokalizacją), potem dotknij „Spróbuj ponownie”."],
+  error: ["Nie udało się sprawdzić lokalizacji", "GPS nie odpowiada. Możesz spróbować ponownie albo nagrać trening bez GPS."],
+};
+/** Okno w stylu Map Google: „Włącz” (ponowna próba z oknem systemowym) / „Bez GPS” / zamknięcie = anuluj. */
+function askGps(r) {
+  const dlg = $("#dlg-gps"), [title, text] = GPS_TEXT[r.reason] ?? GPS_TEXT.error;
+  $("#gps-dlg-title").textContent = title;
+  $("#gps-dlg-text").textContent = text + (r.message ? ` (${r.message})` : "");
+  $("#gps-dlg-ok").textContent = r.reason === "off" ? "Włącz" : "Spróbuj ponownie";
+  dlg.returnValue = "cancel";
+  return new Promise((resolve) => { dlg.addEventListener("close", () => resolve(dlg.returnValue || "cancel"), { once: true }); dlg.showModal(); });
+}
+async function gpsPreflight() {
+  if (!$("#use-gps").checked) return true;
+  const label = $("#gps-label"), btn = $("#btn-record");
+  for (;;) {
+    label.textContent = "Sprawdzam lokalizację…"; btn.disabled = true;
+    const r = app.native?.ensureLocation ? await app.native.ensureLocation() : await webLocationCheck();
+    btn.disabled = false;
+    if (r.ok) { label.textContent = r.note ?? "Lokalizacja włączona."; return true; }
+    const choice = await askGps(r);
+    if (choice === "retry") continue;
+    if (choice === "nogps") { $("#use-gps").checked = false; label.textContent = "Trening bez GPS (wyłączone przed startem)."; return true; }
+    label.textContent = "GPS włączy się przy rozpoczęciu treningu."; renderConn();
+    return false;
   }
 }
 
@@ -520,6 +572,7 @@ setInterval(renderLive, 150);
 
 (async function init() {
   app.native = await loadNative();             // w aplikacji Androida: natywny BLE i usługa w tle
+  app.alerts.native = app.native;
   renderCalibLabel();
   const { store, persistent } = await openStore();
   app.store = store; app.persistent = persistent;
@@ -530,6 +583,19 @@ setInterval(renderLive, 150);
   }
   window.__skiperform = app;           // ułatwia diagnostykę i testy w przeglądarce
 })();
+
+// ---- Alarm rozłączenia czujnika: ustawienia ----
+{
+  const s = app.alerts.settings;
+  $("#alert-notify").checked = s.notify; $("#alert-sound").checked = s.sound;
+  $("#alert-notify").addEventListener("change", async (e) => {
+    app.alerts.setSettings({ notify: e.target.checked });
+    if (e.target.checked && !(await app.alerts.requestPermission())) toast("Brak zgody na powiadomienia: włącz je w ustawieniach telefonu dla SkiPerform.", 6000);
+  });
+  $("#alert-sound").addEventListener("change", (e) => app.alerts.setSettings({ sound: e.target.checked }));
+  $("#btn-alert-test").addEventListener("click", async () => { if (app.alerts.settings.notify) await app.alerts.requestPermission(); app.alerts.test(); });
+  document.addEventListener("pointerdown", () => app.alerts.unlockAudio(), { once: true, passive: true });   // dźwięk wymaga gestu
+}
 
 // ---- Okienko z opisem po dotknięciu kafelka / wykresu ----
 function showInfo(el) {

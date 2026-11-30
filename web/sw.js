@@ -1,8 +1,8 @@
 // Service worker: po pierwszym wejściu aplikacja działa offline (na stoku zwykle brak zasięgu).
-const CACHE = "skiperform-v7";
+const CACHE = "skiperform-v8";
 const ASSETS = [
   "./", "index.html", "style.css", "manifest.webmanifest",
-  "js/app.js", "js/analysis.js", "js/signal.js", "js/ble.js", "js/store.js", "js/charts.js", "js/gps.js", "js/results.js", "js/sync.js", "js/disciplines.js", "js/series.js", "js/live.js", "js/route.js", "js/info.js", "js/platform.js", "js/native.js",
+  "js/app.js", "js/analysis.js", "js/signal.js", "js/ble.js", "js/store.js", "js/charts.js", "js/gps.js", "js/results.js", "js/sync.js", "js/disciplines.js", "js/series.js", "js/live.js", "js/route.js", "js/info.js", "js/alerts.js", "js/platform.js", "js/native.js",
   "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png",
 ];
 

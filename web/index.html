@@ -47,11 +47,20 @@
       </div>
     </div>
 
-    <div id="gps-card" class="card">
+    <div id="gps-train-card" class="card">
       <div class="row gap center">
         <label class="grow small"><input type="checkbox" id="use-gps" checked> GPS z telefonu (prędkość, promień skrętu)</label>
       </div>
       <div id="gps-label" class="muted tiny">GPS włączy się przy rozpoczęciu treningu.</div>
+      <div class="muted tiny">Przed startem aplikacja sprawdzi, czy lokalizacja telefonu jest włączona.</div>
+    </div>
+
+    <div id="alert-card" class="card">
+      <div class="cap">Alarm rozłączenia czujnika</div>
+      <label class="chk"><input type="checkbox" id="alert-notify" checked> Powiadomienie na telefonie (także przy zgaszonym ekranie)</label>
+      <label class="chk"><input type="checkbox" id="alert-sound" checked> Sygnał dźwiękowy i wibracja</label>
+      <div class="row gap center"><button id="btn-alert-test" class="btn secondary compact">Test alarmu</button>
+        <span class="muted tiny grow">Alarm włącza się, gdy połączony czujnik zgubi połączenie; podczas nagrywania powtarza się co minutę, aż czujnik wróci.</span></div>
     </div>
 
     <div class="card timer-card">
@@ -243,6 +252,19 @@
     <p id="wiz-error" class="bad small" hidden></p>
     <div class="row gap end"><button value="cancel" class="btn secondary compact">Zamknij</button>
       <button type="button" id="wiz-go" class="btn primary compact">Start</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-gps" aria-labelledby="gps-dlg-title">
+  <form method="dialog">
+    <div class="gps-dlg-icon" aria-hidden="true">📍</div>
+    <h2 id="gps-dlg-title">Włącz lokalizację urządzenia</h2>
+    <p id="gps-dlg-text" class="muted small"></p>
+    <div class="row gap end">
+      <button value="cancel" class="btn secondary compact">Anuluj</button>
+      <button value="nogps" class="btn secondary compact">Bez GPS</button>
+      <button id="gps-dlg-ok" value="retry" class="btn primary compact">Włącz</button>
+    </div>
   </form>
 </dialog>
 
