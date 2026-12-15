@@ -2,7 +2,7 @@
 import { BleClient } from "./ble.js";
 import { LEG_NAMES } from "./signal.js";
 import { LiveStats, angleGap } from "./live.js";
-import { applyCalibration, defaultCalibration, axisMapValid, calibrateMount, recalibrateRest, flipLateral } from "./signal.js";
+import { applyCalibration, defaultCalibration, axisMapValid, calibrateMount, recalibrateRest, flipLateral, rotateAxes90 } from "./signal.js";
 import { getDiscipline } from "./disciplines.js";
 import { INFO, dynamicHint } from "./info.js";
 import { ResultsView, scoreClass, ssiPct } from "./results.js";
@@ -205,7 +205,7 @@ function onSample(raw, leg) {
 }
 
 // Kalibracja dla obu nóg naraz. Szybka: postój 3 s (pion + bias żyroskopu, przed każdym treningiem).
-// Pełna (raz po zamontowaniu obudowy): postój + przechył kolan w prawo -> oś boczna i znak L/P.
+// Pełna (raz po zamontowaniu obudowy): postój + ugięcie kolan do przodu -> kierunek przód/tył, a z niego oś boczna i L/P.
 
 /** Zbiera surowe próbki ze wszystkich połączonych nóg przez `seconds`. Rozwiązuje się mapą {id: próbki}. */
 function collectFromLegs(seconds, onProgress = () => {}) {
@@ -254,7 +254,7 @@ async function quickCalibration() {
 // ---- pełna kalibracja montażu (okno z dwoma krokami)
 const MOUNT_STEPS = [
   { key: "rest", text: "Krok 1/2 · Załóż buty (czujniki na miejscu), stań prosto, stopy równolegle. Nie ruszaj się. Naciśnij Start — 3 s." },
-  { key: "tilt", text: "Krok 2/2 · Przechyl oba kolana w prawo, jak przy wejściu w skręt w prawo (buty na prawe krawędzie), ok. 10–20°. Naciśnij Start i trzymaj przechył do końca paska." },
+  { key: "lean", text: "Krok 2/2 · Ugnij oba kolana do przodu, jak w pozycji zjazdowej (cholewki się pochylą), bez przechylania na boki. Naciśnij Start i trzymaj do końca paska." },
 ];
 function openMountDialog() {
   if (app.recording || app.collect) return;
@@ -264,13 +264,13 @@ function openMountDialog() {
 function mountRender(error = "") {
   const m = app.mount; if (!m) return;
   const done = !!m.result;
-  $("#mount-text").textContent = done ? "Gotowe. Sprawdź: przechyl kolana w prawo — obie nogi powinny pokazać „P”." : MOUNT_STEPS[m.step].text;
+  $("#mount-text").textContent = done ? "Gotowe. Po zapisaniu sprawdź: ugięcie kolan do przodu zmienia „Pitch”, a przechył kolan w prawo daje „P” na obu nogach." : MOUNT_STEPS[m.step].text;
   $("#mount-go").textContent = done ? "Zapisz" : m.busy ? "Nagrywam…" : "Start";
   $("#mount-go").disabled = m.busy;
   $("#mount-progress").hidden = !m.busy;
   const res = $("#mount-result");
   res.hidden = !done;
-  if (done) res.innerHTML = Object.entries(m.result).map(([id, r]) => `<div class="${r.error ? "bad" : "ok"}"><b>${app.legs[id].label}:</b> ${r.error ? esc(r.error) : `OK (przechył ${r.cal.tiltDeg}°)`}</div>`).join("");
+  if (done) res.innerHTML = Object.entries(m.result).map(([id, r]) => `<div class="${r.error ? "bad" : "ok"}"><b>${app.legs[id].label}:</b> ${r.error ? esc(r.error) : `OK (pochylenie ${r.cal.leanDeg}°)`}</div>`).join("");
   $("#mount-error").hidden = !error; $("#mount-error").textContent = error;
 }
 $("#mount-go").addEventListener("click", async () => {
@@ -289,10 +289,10 @@ $("#mount-go").addEventListener("click", async () => {
       m.rest = bufs; m.step = 1; mountRender(); return;
     }
     m.result = {};
-    for (const [id, tilt] of Object.entries(bufs)) {
+    for (const [id, lean] of Object.entries(bufs)) {
       const rest = m.rest[id];
       if (!rest) { m.result[id] = { error: "brak danych z kroku 1" }; continue; }
-      try { m.result[id] = { cal: calibrateMount(rest, tilt) }; } catch (e) { m.result[id] = { error: e.message }; }
+      try { m.result[id] = { cal: calibrateMount(rest, lean) }; } catch (e) { m.result[id] = { error: e.message }; }
     }
     const allBad = Object.values(m.result).every((r) => r.error);
     if (allBad) { const msg = Object.values(m.result)[0].error; m.result = null; m.step = msg.includes("ruszała") ? 0 : 1; mountRender(msg); return; }
@@ -301,12 +301,13 @@ $("#mount-go").addEventListener("click", async () => {
 });
 $("#dlg-mount").addEventListener("close", () => { app.mount = null; if (app.collect) app.collect.done(new Error("Przerwano.")); updateCalibButton(); });
 
-/** Ręczna poprawka L/P dla wybranej nogi (gdyby w kroku 2 przechył poszedł w lewo). */
-function flipLeg(id) {
+/** Ręczne poprawki dla wybranej nogi: zamiana L/P (180°) albo przód ↔ bok (90°). */
+function fixLeg(id, how) {
   const l = app.legs[id];
   if (!l.calibration.R) { toast("Najpierw zrób kalibrację montażu."); return; }
-  l.calibration = flipLateral(l.calibration); saveCalibration(l); renderCalibLabel();
-  toast(`${l.label} noga: zamieniono L/P.`);
+  l.calibration = how === "flip" ? flipLateral(l.calibration) : rotateAxes90(l.calibration);
+  saveCalibration(l); renderCalibLabel();
+  toast(`${l.label} noga: ${how === "flip" ? "zamieniono L/P" : "obrócono osie o 90° (przód ↔ bok)"}.`);
 }
 
 // ---------------------------------------------------------------- nagrywanie
@@ -575,8 +576,7 @@ $("#btn-connect").addEventListener("click", toggleConnection);
 $("#btn-record").addEventListener("click", toggleRecording);
 $("#btn-calib").addEventListener("click", quickCalibration);
 $("#btn-mount").addEventListener("click", openMountDialog);
-$("#mount-flip-a").addEventListener("click", () => flipLeg("a"));
-$("#mount-flip-b").addEventListener("click", () => flipLeg("b"));
+document.querySelectorAll("[data-fix]").forEach((b) => b.addEventListener("click", () => fixLeg(b.dataset.leg, b.dataset.fix)));
 $("#leg-chips").addEventListener("click", (e) => {
   const b = e.target.closest(".chip-leg"); if (!b || b.dataset.leg === app.curId) return;
   app.curId = b.dataset.leg; renderConn();

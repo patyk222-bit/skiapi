@@ -238,9 +238,10 @@
     <p id="mount-error" class="bad small" hidden></p>
     <div class="row gap end"><button value="cancel" class="btn secondary compact">Zamknij</button>
       <button type="button" id="mount-go" class="btn primary compact">Start</button></div>
-    <p class="muted tiny mount-fix">Na jednej nodze przechył w prawo pokazuje „L”? Zamień:
-      <button type="button" id="mount-flip-a" class="linkbtn">L/P lewej</button> ·
-      <button type="button" id="mount-flip-b" class="linkbtn">L/P prawej</button></p>
+    <div class="muted tiny mount-fix">Po kalibracji coś się nie zgadza (przechył w bok zmienia pitch albo w prawo pokazuje „L”)? Popraw jedną nogę:
+      <div><b>Lewa:</b> <button type="button" class="linkbtn" data-leg="a" data-fix="rot">przód ↔ bok</button> · <button type="button" class="linkbtn" data-leg="a" data-fix="flip">zamień L/P</button></div>
+      <div><b>Prawa:</b> <button type="button" class="linkbtn" data-leg="b" data-fix="rot">przód ↔ bok</button> · <button type="button" class="linkbtn" data-leg="b" data-fix="flip">zamień L/P</button></div>
+    </div>
   </form>
 </dialog>
 

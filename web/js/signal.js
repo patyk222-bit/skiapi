@@ -188,7 +188,9 @@ export function detectAxisMap(restSamples, tiltSamples, { minSamples = 25, maxAc
 // ---------------- kalibracja montażu na butach (bez „warunków laboratoryjnych”) ----------------
 // Dwa proste kroki, dla obu nóg naraz:
 //   1) postój: stań prosto 3 s  -> kierunek pionu (grawitacja) i bias żyroskopu,
-//   2) przechył: przechyl kolana w prawo (jak przy zakrawędziowaniu) -> kierunek osi bocznej i znak L/P.
+//   2) ugnij kolana do przodu (jak w pozycji zjazdowej) -> kierunek osi przód/tył; oś boczna wynika z niej.
+// Pochylenie do przodu jest w butach naturalne i duże (cholewka ugina się razem z goleniem); przechył na bok
+// na płaskiej podłodze jest mały, bo podeszwa leży płasko — dlatego to nim wyznaczamy kierunki.
 // Czujnik może być przykręcony pod dowolnym kątem i obrócony przodem albo tyłem: wynikiem jest macierz obrotu R
 // (wiersze = oś boczna, oś przód/tył, pion we współrzędnych czujnika). Codziennie wystarczy sam krok 1
 // („szybka kalibracja”): pion liczymy od nowa, oś boczną bierzemy z zapisanego montażu.
@@ -201,6 +203,7 @@ const scale3 = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
 const unit3 = (a) => scale3(a, 1 / norm3(a));
 const mean3 = (rows, keys) => keys.map((k) => rows.reduce((acc, s) => acc + s[k], 0) / rows.length);
 const sd3 = (rows, keys, m) => keys.map((k, i) => Math.sqrt(rows.reduce((acc, s) => acc + (s[k] - m[i]) ** 2, 0) / rows.length));
+const horiz = (v, up) => v.map((x, i) => x - dot(v, up) * up[i]);
 
 /** Postój: średni wektor grawitacji i bias żyroskopu (surowe osie). Progi celowo luźne: stanie w butach wystarczy. */
 export function restStats(samples, { minSamples = 25, maxAccelStd = 1.2, maxGyroStd = 15 } = {}) {
@@ -215,45 +218,55 @@ export function restStats(samples, { minSamples = 25, maxAccelStd = 1.2, maxGyro
   return { up: unit3(a), gyroBias: g };
 }
 
-/** Macierz obrotu z pionu i (przybliżonej) osi bocznej; oś boczna jest prostowana do poziomu. */
+/** Macierz obrotu z pionu i (przybliżonej) osi bocznej („+” = strona, która idzie w górę przy przechyle w prawo). */
 export function mountMatrix(up, lateralGuess) {
-  const lat = lateralGuess.map((v, i) => v - dot(lateralGuess, up) * up[i]);
-  if (norm3(lat) < 0.35) throw new Error("Nie da się wyznaczyć osi bocznej (czujnik zmienił ułożenie). Zrób pełną kalibrację.");
+  const lat = horiz(lateralGuess, up);
+  if (norm3(lat) < 0.35) throw new Error("Nie da się wyznaczyć osi bocznej (czujnik zmienił ułożenie). Zrób kalibrację montażu.");
   const x = unit3(lat), z = up, y = cross(z, x);     // układ prawoskrętny: x × y = z
   return [x, y, z];
 }
 
-/**
- * Pełna kalibracja montażu. rest: próbki z postoju, tilt: próbki z przechyłu kolan w prawo (mogą zawierać
- * ruch do pozycji i z powrotem: bierzemy 1 s o największym przechyle). Zwraca kalibrację { R, gyroBias, ... }.
- */
-export function calibrateMount(rest, tilt, { minTiltDeg = 6 } = {}) {
-  const { up, gyroBias } = restStats(rest);
-  if (tilt.length < 25) throw new Error("Za krótki przechył. Przechyl kolana w prawo i przytrzymaj chwilę.");
+/** Największe poziome przesunięcie grawitacji względem pionu z postoju (okno ok. 1 s): kierunek i kąt. */
+function strongestShift(samples, up) {
   const keys = ["ax", "ay", "az"];
-  const win = Math.max(10, Math.min(50, Math.floor(tilt.length / 3)));
+  const win = Math.max(10, Math.min(50, Math.floor(samples.length / 3)));
   let best = null;
-  for (let i = 0; i + win <= tilt.length; i += 5) {
-    const m = mean3(tilt.slice(i, i + win), keys);
-    const u = unit3(m);
-    const h = u.map((v, k) => v - dot(u, up) * up[k]);       // przesunięcie grawitacji w poziomie
+  for (let i = 0; i + win <= samples.length; i += 5) {
+    const h = horiz(unit3(mean3(samples.slice(i, i + win), keys)), up);
     if (!best || norm3(h) > norm3(best)) best = h;
   }
-  const deg = (Math.asin(Math.min(1, norm3(best))) * 180) / Math.PI;
-  if (deg < minTiltDeg) throw new Error(`Za mały przechył (${deg.toFixed(0)}°). Przechyl kolana w prawo mocniej, ok. 10–20°, i przytrzymaj.`);
-  // Przy przechyle w prawo w górę idzie lewa strona czujnika: oś, na której przybyło grawitacji, to „+” (P).
-  return { v: 2, R: mountMatrix(up, unit3(best)), gyroBias, mounted: true, calibrated: true, at: Date.now(), tiltDeg: Math.round(deg) };
+  return { dir: best, deg: (Math.asin(Math.min(1, norm3(best))) * 180) / Math.PI };
+}
+
+/**
+ * Pełna kalibracja montażu. rest: próbki z postoju, lean: próbki z ugięcia kolan do przodu (mogą zawierać ruch
+ * do pozycji i z powrotem: bierzemy 1 s o największym pochyleniu). Zwraca kalibrację { R, gyroBias, ... }.
+ */
+export function calibrateMount(rest, lean, { minLeanDeg = 5 } = {}) {
+  const { up, gyroBias } = restStats(rest);
+  if (lean.length < 25) throw new Error("Za krótko. Ugnij kolana do przodu i przytrzymaj do końca paska.");
+  const { dir, deg } = strongestShift(lean, up);
+  if (deg < minLeanDeg) throw new Error(`Za małe pochylenie (${deg.toFixed(0)}°). Ugnij kolana mocniej do przodu, jak w pozycji zjazdowej, i przytrzymaj.`);
+  // Przy pochyleniu do przodu w górę idzie tylna strona czujnika: przybywa grawitacji na osi „do tyłu” = wiersz y.
+  const y = unit3(dir), z = up, x = cross(y, z);
+  return { v: 2, R: [x, y, z], gyroBias, mounted: true, calibrated: true, at: Date.now(), leanDeg: Math.round(deg) };
 }
 
 /** Szybka kalibracja (sam postój): nowy pion i bias, oś boczna z zapisanego montażu. */
 export function recalibrateRest(rest, c) {
-  if (!c?.R) throw new Error("Najpierw zrób pełną kalibrację (postój + przechył kolan w prawo).");
+  if (!c?.R) throw new Error("Najpierw zrób kalibrację montażu (postój + ugięcie kolan).");
   const { up, gyroBias } = restStats(rest);
   return { ...c, R: mountMatrix(up, c.R[0]), gyroBias, calibrated: true, at: Date.now() };
 }
 
-/** Odwraca L/P (obrót o 180° wokół pionu) — ręczna poprawka, gdyby przechył w kroku 2 poszedł w złą stronę. */
+/** Odwraca L/P (obrót o 180° wokół pionu) — ręczna poprawka. */
 export function flipLateral(c) {
   if (!c?.R) return c;
   return { ...c, R: [scale3(c.R[0], -1), scale3(c.R[1], -1), c.R[2]] };
+}
+
+/** Obrót osi o 90° wokół pionu (zamiana przód ↔ bok) — ręczna poprawka; 4 naciśnięcia wracają do początku. */
+export function rotateAxes90(c) {
+  if (!c?.R) return c;
+  return { ...c, R: [c.R[1].slice(), scale3(c.R[0], -1), c.R[2]] };
 }

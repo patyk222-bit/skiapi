@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calibrateMount, recalibrateRest, flipLateral, applyCalibration } from "../js/signal.js";
+import { calibrateMount, recalibrateRest, flipLateral, rotateAxes90, applyCalibration } from "../js/signal.js";
 import { tiltAngleDeg } from "../js/analysis.js";
 
 // Świat: x = prawo, y = przód, z = góra. Akcelerometr w spoczynku mierzy +g w górę.
@@ -34,9 +34,9 @@ const MOUNTS = {
 };
 
 for (const [name, M] of Object.entries(MOUNTS)) {
-  test(`kalibracja montażu: ${name} — przechył w prawo daje P, postój 0°`, () => {
-    const rest = samples(M, { leanDeg: 15 }), tilt = samples(M, { leanDeg: 15, rightRollDeg: 14 });
-    const cal = calibrateMount(rest, tilt);
+  test(`kalibracja montażu: ${name} — ugięcie kolan wyznacza osie, przechył w prawo daje P, postój 0°`, () => {
+    const rest = samples(M, { leanDeg: 15 }), lean = samples(M, { leanDeg: 30, rightRollDeg: 2 });   // trochę krzywo, jak w życiu
+    const cal = calibrateMount(rest, lean);
     assert.ok(Math.abs(edgeOf(cal, rest)) < 1, `postój ${edgeOf(cal, rest)}`);
     const right20 = samples(M, { leanDeg: 25, rightRollDeg: 20 });
     assert.ok(Math.abs(edgeOf(cal, right20) - 20) < 2.5, `prawo ${edgeOf(cal, right20)}`);
@@ -46,28 +46,34 @@ for (const [name, M] of Object.entries(MOUNTS)) {
     assert.ok(Math.abs(m.gz) < 0.2 && Math.abs(m.gx) < 0.2, "bias żyroskopu odjęty");
     const pitch = applyCalibration(cal, samples(M, { leanDeg: 30 })[0]);
     assert.ok(Math.atan2(pitch.ay, pitch.az) / D > 10, "pochylenie do przodu = dodatni pitch");
+    assert.ok(Math.abs(edgeOf(cal, samples(M, { leanDeg: 35 }))) < 3, "samo pochylenie do przodu nie zmienia kąta krawędzi");
   });
 }
 
 test("szybka kalibracja: nowy pion i bias, oś boczna z montażu", () => {
   const M = MOUNTS["płytka pionowo, tyłem"];
-  const cal = calibrateMount(samples(M), samples(M, { rightRollDeg: 12 }));
+  const cal = calibrateMount(samples(M), samples(M, { leanDeg: 15 }));
   const rest2 = samples(M, { leanDeg: 20, rightRollDeg: 4, gyro: [0, 0, 3] });
   const cal2 = recalibrateRest(rest2, cal);
   assert.ok(Math.abs(edgeOf(cal2, rest2)) < 1);
   assert.ok(Math.abs(applyCalibration(cal2, rest2[0]).gz) < 0.2);
   assert.ok(edgeOf(cal2, samples(M, { leanDeg: 20, rightRollDeg: 24 })) > 15);
-  assert.throws(() => recalibrateRest(rest2, { gyroBias: [0, 0, 0] }), /pełną kalibrację/);
+  assert.throws(() => recalibrateRest(rest2, { gyroBias: [0, 0, 0] }), /kalibrację montażu/);
 });
 
-test("kalibracja montażu: błędy po polsku i ręczna zamiana L/P", () => {
+test("kalibracja montażu: błędy po polsku i ręczne poprawki", () => {
   const M = MOUNTS["płasko"], rest = samples(M);
-  assert.throws(() => calibrateMount(rest, samples(M, { rightRollDeg: 2 })), /Za mały przechył/);
+  assert.throws(() => calibrateMount(rest, samples(M, { leanDeg: 2 })), /Za małe pochylenie/);
   const moving = rest.map((s, i) => ({ ...s, ax: s.ax + (i % 2 ? 4 : -4) }));
-  assert.throws(() => calibrateMount(moving, samples(M, { rightRollDeg: 15 })), /ruszała/);
-  // przechył w kroku 2 tylko na chwilę (wejście, przytrzymanie, powrót): bierzemy najmocniejszy fragment
-  const tilt = [...samples(M, { n: 40 }), ...samples(M, { rightRollDeg: 15, n: 60 }), ...samples(M, { n: 50 })];
-  const cal = calibrateMount(rest, tilt);
+  assert.throws(() => calibrateMount(moving, samples(M, { leanDeg: 15 })), /ruszała/);
+  // ugięcie w kroku 2 tylko na chwilę (wejście, przytrzymanie, powrót): bierzemy najmocniejszy fragment
+  const lean = [...samples(M, { n: 40 }), ...samples(M, { leanDeg: 15, n: 60 }), ...samples(M, { n: 50 })];
+  const cal = calibrateMount(rest, lean);
   assert.ok(edgeOf(cal, samples(M, { rightRollDeg: 10 })) > 8);
   assert.ok(edgeOf(flipLateral(cal), samples(M, { rightRollDeg: 10 })) < -8);
+  // osie zamienione (np. ktoś w kroku 2 przechylił się w bok): obrót o 90° wraca do poprawnych
+  const wrong = rotateAxes90(cal);
+  assert.ok(Math.abs(edgeOf(wrong, samples(M, { rightRollDeg: 15 }))) < 3, "po złym obrocie przechył w bok nie zmienia kąta");
+  const fixed = rotateAxes90(rotateAxes90(rotateAxes90(wrong)));
+  assert.ok(edgeOf(fixed, samples(M, { rightRollDeg: 10 })) > 8);
 });

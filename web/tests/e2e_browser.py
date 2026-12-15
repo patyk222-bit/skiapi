@@ -42,9 +42,11 @@ FAKE_BLE = r"""
         const x = (dev.tMs - 1000000) / 1000, om = 2 * Math.PI / 2.2, r = () => (Math.random() - 0.5) * 0.1;
         let ax = 0.4 + r(), gz = 2.5 + r() * 3, az = 9.81;
         if (fake.mode === "ride") { ax += 2.2 * Math.sin(om * x); gz += 55 * Math.cos(om * x); }
+        let ay = -0.2;
         if (fake.mode === "tiltR") { ax = -2.54 + r(); az = 9.48; }      // kolana w prawo o 15° (czujnik leży płasko)
+        if (fake.mode === "leanF") { ay = -2.54 + r(); az = 9.48; }      // kolana do przodu o 15°
         const ev = new Event("characteristicvaluechanged");
-        Object.defineProperty(ev, "target", { value: { value: new DataView(enc(dev.tMs, ax * K, -0.2 * K, az * K + r() * K, 1.5 * GK, -0.7 * GK, gz * GK)) } });
+        Object.defineProperty(ev, "target", { value: { value: new DataView(enc(dev.tMs, ax * K, ay * K, az * K + r() * K, 1.5 * GK, -0.7 * GK, gz * GK)) } });
         char.dispatchEvent(ev);
       }, 20);
     };
@@ -251,7 +253,7 @@ def main():
         expect(page.locator("#mount-text")).to_contain_text("Krok 1/2")
         page.click("#mount-go")
         expect(page.locator("#mount-text")).to_contain_text("Krok 2/2", timeout=8000)
-        page.evaluate("window.__fake.mode = 'tiltR'")
+        page.evaluate("window.__fake.mode = 'leanF'")
         page.click("#mount-go")
         expect(page.locator("#mount-result")).to_contain_text("Lewa: OK", timeout=8000)
         expect(page.locator("#mount-result")).to_contain_text("Prawa: OK")
@@ -259,7 +261,12 @@ def main():
         page.click("#mount-go")                                    # Zapisz
         expect(page.locator("#dlg-mount")).to_be_hidden()
         expect(page.locator("#cal-label")).to_contain_text("montaż ✓")
-        page.wait_for_timeout(1500)                                 # nadal przechył w prawo -> obie nogi „P”
+        page.wait_for_timeout(1200)                                 # nadal ugięte kolana: rośnie pitch, kąt krawędzi ~0
+        for leg in ("a", "b"):
+            st = page.evaluate(f"window.__skiperform.legs.{leg}.stats.last")
+            assert st["pitch"] > 10 and abs(st["edge"]) < 3, st
+        page.evaluate("window.__fake.mode = 'tiltR'")
+        page.wait_for_timeout(1500)                                 # przechył w prawo -> obie nogi „P”
         for leg in ("a", "b"):
             txt = page.inner_text(f"#live-{leg}")
             assert " P" in txt and "°" in txt, txt
