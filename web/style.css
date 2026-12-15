@@ -138,7 +138,9 @@ textarea { width:100%; background:var(--card2); color:var(--text); border:1px so
 #sig-readout .ro i { width:9px; height:9px; border-radius:2px; }
 input.full { width:100%; margin-top:10px; }
 .chip.disc { color:var(--violet); background:rgba(167,139,250,.12); margin-left:4px; }
-#wiz-progress { margin:10px 0; }
+#mount-progress { margin:10px 0; } #mount-result div { margin:3px 0; }
+.mount-fix { margin-top:12px; } .linkbtn { background:none; border:0; color:var(--cyan); padding:0; font:inherit; text-decoration:underline; cursor:pointer; }
+#cal-label .ok { color:var(--green, #4ade80); } #cal-label .warn-t { color:var(--amber, #fbbf24); } #cal-label .gauge { margin-top:6px; }
 .legtabs button i { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--red); margin-right:6px; }
 .legtabs button[data-state="on"] i { background:var(--green); } .legtabs button[data-state="busy"] i { background:var(--amber); }
 .legtabs button.active { color:#04121a; }
@@ -171,7 +173,7 @@ input.full { width:100%; margin-top:10px; }
 .gapbar[data-level="red"] { color:var(--red); border-color:rgba(248,113,113,.5); }
 .basic td { font-size:14px; font-weight:700; } .basic td:first-child { font-size:11px; letter-spacing:.8px; } .basic td.l { color:var(--cyan); } .basic td.r { color:var(--violet); }
 canvas.route { height:420px; }
-#cal-card .row { flex-wrap:wrap; } #cal-card #cal-label { flex:1 1 100%; }
+#cal-card .row { flex-wrap:wrap; margin-top:8px; } #cal-card #cal-label div { margin:2px 0; }
 #cal-card .btn.compact { flex:1 1 30%; }
 
 .tappable { cursor:pointer; -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; position:relative; }

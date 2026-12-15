@@ -9,6 +9,7 @@ import { ForegroundService, ServiceType } from "@capawesome-team/capacitor-andro
 import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
 import { LocalNotifications } from "@capacitor/local-notifications";
+import { registerPlugin } from "@capacitor/core";
 import { BleClient } from "./ble.js";
 import { SERVICE_UUID, CHAR_UUID } from "./signal.js";
 
@@ -108,26 +109,39 @@ export async function requestLocationPermission() {
 }
 
 /**
- * Nagrywanie w tle: usługa pierwszoplanowa (stałe powiadomienie) utrzymuje proces przy życiu, gdy ekran zgaśnie,
- * a „keep awake” zapobiega uśpieniu ekranu, jeśli ktoś woli go nie gasić. withLocation=false, gdy GPS jest wyłączony
- * lub brak zgody (Android 14+ wymaga zgody na lokalizację dla usługi typu location).
+ * Nagrywanie w tle: usługa pierwszoplanowa (stałe powiadomienie) utrzymuje proces i połączenia Bluetooth przy życiu,
+ * gdy ekran zgaśnie albo telefon leży w kieszeni. Uruchamiamy ją ZAWSZE (także bez GPS): typ „connectedDevice”
+ * (czujniki BLE), a z GPS dodatkowo „location”. Ekranu nie trzymamy włączonego: w kieszeni zgaszony ekran
+ * oszczędza baterię i nie łapie przypadkowych dotknięć.
  */
+const FGS_LOCATION = 8, FGS_CONNECTED_DEVICE = 16;     // ServiceInfo.FOREGROUND_SERVICE_TYPE_*
 export async function startRecordingService({ withLocation }) {
-  try { await KeepAwake.keepAwake(); } catch { /* opcjonalne */ }
-  if (!withLocation) return false;      // usługa jest zadeklarowana jako „location”: bez zgody na lokalizację Android 14+ ją odrzuci
-  try {
-    await ForegroundService.requestPermissions();          // powiadomienia (Android 13+)
-    await ForegroundService.startForegroundService({
-      id: 1001, title: "SkiPerform nagrywa zjazd", body: "Czujnik i GPS są aktywne.", smallIcon: "ic_stat_skiperform",
-      serviceType: ServiceType.Location,
-    });
-    return true;
-  } catch (e) { console.warn("Usługa pierwszoplanowa niedostępna:", e); return false; }
+  try { await ForegroundService.requestPermissions(); } catch { /* powiadomienia (Android 13+) — opcjonalne */ }
+  const start = (serviceType) => ForegroundService.startForegroundService({
+    id: 1001, title: "SkiPerform nagrywa zjazd", body: withLocation ? "Czujniki i GPS są aktywne." : "Czujniki są aktywne.",
+    smallIcon: "ic_stat_skiperform", serviceType,
+  });
+  try { await start(withLocation ? FGS_LOCATION | FGS_CONNECTED_DEVICE : FGS_CONNECTED_DEVICE); return true; }
+  catch (e) {
+    console.warn("Usługa pierwszoplanowa (pełna) niedostępna:", e);
+    try { await start(withLocation ? FGS_LOCATION : FGS_CONNECTED_DEVICE); return true; } catch (e2) { console.warn("Usługa pierwszoplanowa niedostępna:", e2); }
+    try { await KeepAwake.keepAwake(); } catch { /* ostatnia deska ratunku: nie gaś ekranu */ }
+    return false;
+  }
 }
 
 export async function stopRecordingService() {
   try { await ForegroundService.stopForegroundService(); } catch { /* nie było */ }
   try { await KeepAwake.allowSleep(); } catch { /* nie było */ }
+}
+
+// Optymalizacja baterii: Android potrafi „usypiać” aplikacje w tle mimo usługi (zwłaszcza Samsung, Xiaomi, Huawei).
+const SkiPower = registerPlugin("SkiPower");     // mała wtyczka w MainActivity.java
+export async function batteryUnrestricted() {
+  try { return (await SkiPower.status()).ignoring === true; } catch { return true; }    // brak wtyczki: nie pytamy
+}
+export async function requestBatteryUnrestricted() {
+  try { await SkiPower.request(); return true; } catch { return false; }
 }
 
 /** Zapis pliku (CSV) i okno „Udostępnij”: Pliki, Dysk, Gmail... (zwykłe pobieranie z blob: w WebView nie działa). */

@@ -40,10 +40,11 @@ FAKE_BLE = r"""
         if (!dev.gatt.connected) return;
         dev.tMs += 20; fake.n++;
         const x = (dev.tMs - 1000000) / 1000, om = 2 * Math.PI / 2.2, r = () => (Math.random() - 0.5) * 0.1;
-        let ax = 0.4 + r(), gz = 2.5 + r() * 3;
+        let ax = 0.4 + r(), gz = 2.5 + r() * 3, az = 9.81;
         if (fake.mode === "ride") { ax += 2.2 * Math.sin(om * x); gz += 55 * Math.cos(om * x); }
+        if (fake.mode === "tiltR") { ax = -2.54 + r(); az = 9.48; }      // kolana w prawo o 15° (czujnik leży płasko)
         const ev = new Event("characteristicvaluechanged");
-        Object.defineProperty(ev, "target", { value: { value: new DataView(enc(dev.tMs, ax * K, -0.2 * K, 9.81 * K + r() * K, 1.5 * GK, -0.7 * GK, gz * GK)) } });
+        Object.defineProperty(ev, "target", { value: { value: new DataView(enc(dev.tMs, ax * K, -0.2 * K, az * K + r() * K, 1.5 * GK, -0.7 * GK, gz * GK)) } });
         char.dispatchEvent(ev);
       }, 20);
     };
@@ -242,10 +243,33 @@ def main():
         page.click("#btn-connect")
         expect(page.locator("#conn-status")).to_contain_text("Obie nogi połączone", timeout=5000)
         page.click("#leg-chips .chip-leg[data-leg=a]")
+        # pierwsza „Kalibruj” bez montażu otwiera kalibrację montażu (obie nogi naraz)
+        expect(page.locator("#cal-label")).to_contain_text("brak kalibracji montażu")
         expect(page.locator("#btn-calib")).to_be_enabled()
         page.click("#btn-calib")
+        expect(page.locator("#dlg-mount")).to_be_visible()
+        expect(page.locator("#mount-text")).to_contain_text("Krok 1/2")
+        page.click("#mount-go")
+        expect(page.locator("#mount-text")).to_contain_text("Krok 2/2", timeout=8000)
+        page.evaluate("window.__fake.mode = 'tiltR'")
+        page.click("#mount-go")
+        expect(page.locator("#mount-result")).to_contain_text("Lewa: OK", timeout=8000)
+        expect(page.locator("#mount-result")).to_contain_text("Prawa: OK")
+        shot("06_mount")
+        page.click("#mount-go")                                    # Zapisz
+        expect(page.locator("#dlg-mount")).to_be_hidden()
+        expect(page.locator("#cal-label")).to_contain_text("montaż ✓")
+        page.wait_for_timeout(1500)                                 # nadal przechył w prawo -> obie nogi „P”
+        for leg in ("a", "b"):
+            txt = page.inner_text(f"#live-{leg}")
+            assert " P" in txt and "°" in txt, txt
+        page.evaluate("window.__fake.mode = 'rest'")
+        page.wait_for_timeout(1200)
+        edge = page.evaluate("window.__skiperform.legs.a.stats.last.edge")
+        assert abs(edge) < 1.5, edge                                # postój po kalibracji: ok. 0°
+        page.click("#btn-calib")                                    # szybka kalibracja (stój 3 s)
         expect(page.locator("#cal-label")).to_contain_text("Kalibracja…")
-        expect(page.locator("#cal-label")).to_contain_text("kalibracja: wykonana", timeout=8000)
+        expect(page.locator("#toast")).to_contain_text("Lewa: OK", timeout=8000)
         bias = page.evaluate("window.__skiperform.legs.a.calibration.gyroBias")
         assert abs(bias[0] - 1.5) < 0.1 and abs(bias[1] + 0.7) < 0.1, bias
         shot("06_calibrated")
@@ -263,7 +287,12 @@ def main():
         # krótki zjazd: dane dwóch nóg zapisane
         page.evaluate("window.__fake.mode = 'ride'")
         page.click("#btn-record")
-        page.wait_for_timeout(10000)
+        expect(page.locator("#btn-record")).to_have_text("Zakończ i zapisz trening")
+        page.click("#btn-connect")                       # przypadkowe „Rozłącz” w trakcie treningu: najpierw pytanie
+        expect(page.locator("#dlg-confirm")).to_be_visible()
+        page.click("#dlg-confirm button[value=cancel]")
+        expect(page.locator("#btn-record")).to_have_text("Zakończ i zapisz trening")
+        page.wait_for_timeout(9000)
         page.click("#btn-record")
         expect(page.locator("#res-title")).to_have_text("Zjazd #2")
         has2 = page.evaluate("!!window.__skiperform.openRecord.samples2")
@@ -274,21 +303,10 @@ def main():
         page.click("#btn-connect")
         expect(page.locator("#conn-status")).to_contain_text("Rozłączono")
 
-        # ---------------- osie ----------------
-        page.click("#btn-axes")
-        page.select_option("#ax-src-0", "1")                # X i Y wskazują oś Y -> błąd
-        page.click("#axes-ok")
-        expect(page.locator("#axes-error")).to_be_visible()
-        shot("08_axes_error")
-        page.select_option("#ax-src-1", "0")
-        page.check("#ax-inv-2")
-        page.click("#axes-ok")
-        expect(page.locator("#cal-label")).to_contain_text("zmapowane")
-        expect(page.locator("#cal-label")).to_contain_text("kalibracja: brak")
-        page.reload()                                        # zapisane w localStorage (dla nogi, która była wybrana: prawej)
-        expect(page.locator("#cal-label")).to_contain_text("domyślne")      # po przeładowaniu wybrana jest lewa
-        page.click("#leg-chips .chip-leg[data-leg=b]")
-        expect(page.locator("#cal-label")).to_contain_text("zmapowane")
+        # ---------------- kalibracja zapisana po przeładowaniu ----------------
+        page.reload()
+        expect(page.locator("#cal-label")).to_contain_text("Lewa: montaż ✓")
+        expect(page.locator("#cal-label")).to_contain_text("Prawa: montaż ✓")
 
         # ---------------- usuwanie z potwierdzeniem ----------------
         page.click(".tabbar button[data-view=history]")

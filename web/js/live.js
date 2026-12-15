@@ -37,12 +37,15 @@ export class LiveStats {
   }
 }
 
+/** Ostrzeżenie o przeciwnych przechyłach dopiero przy wyraźnych kątach (na postoju kilka stopni to tylko ułożenie nóg). */
+export const OPPOSITE_WARN_DEG = 8;
+
 /** Opis różnicy kątów obu nart: tekst i kolor (green ≤ 3°, amber ≤ 6°, red powyżej; przeciwne znaki = ostrzeżenie). */
 export function angleGap(left, right) {
   if (left == null || right == null) return { text: "Różnica kątów nart: po połączeniu obu czujników", level: "muted" };
   const d = Math.abs(left - right);
-  if (left * right < 0 && Math.min(Math.abs(left), Math.abs(right)) > 2)
-    return { text: `⚠ Narty przechylone w przeciwne strony (L ${left.toFixed(1)}°, P ${right.toFixed(1)}°): sprawdź znaki osi`, level: "red" };
+  if (left * right < 0 && Math.min(Math.abs(left), Math.abs(right)) > OPPOSITE_WARN_DEG)
+    return { text: `⚠ Narty przechylone w przeciwne strony (L ${left.toFixed(1)}°, P ${right.toFixed(1)}°): zrób „Kalibrację montażu”`, level: "red" };
   const level = d <= GAP_TOLERANCE_DEG ? "green" : d <= GAP_WARN_DEG ? "amber" : "red";
   return { text: `Różnica kątów nart: ${d.toFixed(1)}° (L ${left.toFixed(1)}°, P ${right.toFixed(1)}°)`, level, diff: d };
 }

@@ -78,7 +78,7 @@ export const INFO = {
     what: "Średni kąt pochylenia buta do przodu lub do tyłu względem pionu z kalibracji.",
     source: "Średnia z arctg(oś przód ÷ oś pion) ze wszystkich próbek, w stopniach.",
     use: "Do porównywania pozycji między zjazdami przy tym samym montażu czujnika.",
-    care: "Wynik ma sens dopiero po kalibracji („Osie automatycznie…” i „Kalibruj”). Wartość rzędu kilkudziesięciu stopni zwykle znaczy, że osie lub kalibracja nie zostały ustawione, a nie że but jest tak pochylony.",
+    care: "Wynik ma sens dopiero po kalibracji („Kalibracja montażu…” raz, potem „Kalibruj” przed treningiem). Wartość rzędu kilkudziesięciu stopni zwykle znaczy, że osie lub kalibracja nie zostały ustawione, a nie że but jest tak pochylony.",
   },
   tempo: {
     title: "Tempo (styl)",
@@ -257,7 +257,7 @@ export const INFO = {
     title: "Różnica kątów nart",
     what: "O ile stopni różnią się bieżące kąty krawędzi lewej i prawej nogi.",
     source: "|kąt lewej − kąt prawej|. Zielono do 3°, bursztynowo do 6°, czerwono powyżej. Ostrzeżenie, gdy narty są przechylone w przeciwne strony.",
-    use: "Do kontroli, czy narty są prowadzone równolegle. Przy przeciwnych znakach sprawdź znaki osi czujników.",
+    use: "Do kontroli, czy narty są prowadzone równolegle. Przy przeciwnych znakach (powyżej 8°) zrób „Kalibrację montażu”.",
     care: "Przy różnych montażach czujników i różnych kalibracjach różnica może wynikać z ustawienia, a nie z jazdy.",
   },
   basic_hz: { title: "Hz (częstotliwość)", what: "Ile próbek na sekundę dociera z czujnika.", source: "Liczba próbek z ostatnich 2 s ÷ czas między pierwszą i ostatnią. Nominalnie 50 Hz.", use: "Do sprawdzenia stabilności Bluetooth.", care: "Wyraźnie mniej niż 50 Hz oznacza gubienie pakietów." },
@@ -271,7 +271,7 @@ export const INFO = {
 export function dynamicHint(key, value) {
   const n = Number(String(value).replace(",", "."));
   if (!Number.isFinite(n)) return null;
-  if (key === "pitch" && Math.abs(n) > 45) return `Twoja wartość (${n.toFixed(1)}°) jest bardzo duża: przy dobrze ustawionych osiach pochylenie buta zwykle mieści się w kilkudziesięciu stopniach co najwyżej. Sprawdź „Osie automatycznie…” i kalibrację.`;
+  if (key === "pitch" && Math.abs(n) > 45) return `Twoja wartość (${n.toFixed(1)}°) jest bardzo duża: przy dobrze ustawionych osiach pochylenie buta zwykle mieści się w kilkudziesięciu stopniach co najwyżej. Zrób „Kalibrację montażu…”.`;
   if (key === "symmetry" && n < 80) return `Wynik ${n.toFixed(0)} oznacza średnią różnicę ok. ${((100 - n) / 2).toFixed(0)} pkt między ocenami skrętów w lewo i w prawo.`;
   if (key === "turns" && n === 0) return "Brak wykrytych skrętów. Zwykle znaczy to złe mapowanie osi, brak kalibracji albo zbyt płaską jazdę (próg 10°).";
   if (key === "vibration" && n >= 55) return "Wysoki poziom drgań. Może to wynikać ze stoku i warunków, ale też z luźnego mocowania czujnika.";

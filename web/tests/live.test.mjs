@@ -36,6 +36,7 @@ test("angleGap: progi i ostrzeżenie o przeciwnych znakach", () => {
   assert.equal(angleGap(20, 5).level, "red");
   const w = angleGap(15, -15);
   assert.equal(w.level, "red"); assert.match(w.text, /przeciwne/);
+  assert.doesNotMatch(angleGap(3.7, -5.5).text, /przeciwne/);      // postój: kilka stopni to nie błąd osi
 });
 
 test("buildRoute: metry od startu, dystans, znaczniki skrętów", () => {

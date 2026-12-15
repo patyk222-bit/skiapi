@@ -38,11 +38,11 @@
 
 
     <div id="cal-card" class="card">
+      <div class="cap">Kalibracja czujników (obie nogi naraz)</div>
+      <div id="cal-label" class="small"></div>
       <div class="row gap center">
-        <div id="cal-label" class="muted small grow"></div>
-        <button id="btn-wiz" class="btn secondary compact" disabled>Osie automatycznie…</button>
-        <button id="btn-axes" class="btn secondary compact">Osie…</button>
-        <button id="btn-calib" class="btn secondary compact" disabled>Kalibruj (postój)</button>
+        <button id="btn-calib" class="btn primary compact" disabled>Kalibruj (stój 3 s)</button>
+        <button id="btn-mount" class="btn secondary compact" disabled>Kalibracja montażu…</button>
       </div>
     </div>
 
@@ -228,26 +228,19 @@
   </form>
 </dialog>
 
-<dialog id="dlg-axes">
+<dialog id="dlg-mount">
   <form method="dialog">
-    <h2>Mapowanie osi czujnika</h2>
-    <p class="muted small">Wskaż, której osi czujnika użyć dla każdego kierunku. Zmiana unieważnia kalibrację.</p>
-    <div class="axes-grid" id="axes-grid"></div>
-    <p id="axes-error" class="bad small" hidden>Każda oś czujnika może być użyta tylko raz.</p>
-    <p id="axes-warn" class="warn" hidden>To mapowanie jest odbiciem lustrzanym (układ nie jest prawoskrętny): lewo/prawo i znaki kątów mogą wyjść odwrócone. Lepiej użyć „Osie automatycznie…”.</p>
-    <div class="row gap end"><button value="cancel" class="btn secondary compact">Anuluj</button><button id="axes-ok" value="ok" class="btn primary compact">Zapisz</button></div>
-  </form>
-</dialog>
-
-<dialog id="dlg-wiz">
-  <form method="dialog" id="wiz-form">
-    <h2>Osie automatycznie</h2>
-    <p id="wiz-text" class="small"></p>
-    <div id="wiz-progress" class="gauge" hidden><div id="wiz-fill" class="gfill" style="width:0"></div></div>
-    <p id="wiz-result" class="small ok" hidden></p>
-    <p id="wiz-error" class="bad small" hidden></p>
+    <h2>Kalibracja montażu</h2>
+    <p class="muted small">Raz po zamontowaniu obudów (i po każdym ich przełożeniu). Obie nogi naraz, w butach. Nie trzeba niczego ustawiać dokładnie — obudowa może być obrócona przodem albo tyłem.</p>
+    <p id="mount-text" class="small"></p>
+    <div id="mount-progress" class="gauge" hidden><div id="mount-fill" class="gfill" style="width:0"></div></div>
+    <div id="mount-result" class="small" hidden></div>
+    <p id="mount-error" class="bad small" hidden></p>
     <div class="row gap end"><button value="cancel" class="btn secondary compact">Zamknij</button>
-      <button type="button" id="wiz-go" class="btn primary compact">Start</button></div>
+      <button type="button" id="mount-go" class="btn primary compact">Start</button></div>
+    <p class="muted tiny mount-fix">Na jednej nodze przechył w prawo pokazuje „L”? Zamień:
+      <button type="button" id="mount-flip-a" class="linkbtn">L/P lewej</button> ·
+      <button type="button" id="mount-flip-b" class="linkbtn">L/P prawej</button></p>
   </form>
 </dialog>
 

@@ -61,8 +61,25 @@ export function isIdentityMap(c) {
   return c.src.join() === "0,1,2" && c.sign.join() === "1,1,1";
 }
 
-/** Surowe osie czujnika -> osie aplikacji (X bok, Y przód/tył, Z pion), po odjęciu biasu. */
+/**
+ * Surowe osie czujnika -> osie aplikacji (X bok, Y przód/tył, Z pion), po odjęciu biasu.
+ * Kalibracja montażu (c.R, macierz obrotu) działa dla czujnika zamontowanego pod dowolnym kątem;
+ * starsze zapisy (mapowanie src/sign + przesunięcia) obsługujemy jak dawniej.
+ */
 export function applyCalibration(c, s) {
+  if (c.R) {
+    const R = c.R, b = c.gyroBias;
+    const g0 = s.gx - b[0], g1 = s.gy - b[1], g2 = s.gz - b[2];
+    return {
+      ...s,
+      ax: R[0][0] * s.ax + R[0][1] * s.ay + R[0][2] * s.az,
+      ay: R[1][0] * s.ax + R[1][1] * s.ay + R[1][2] * s.az,
+      az: R[2][0] * s.ax + R[2][1] * s.ay + R[2][2] * s.az,
+      gx: R[0][0] * g0 + R[0][1] * g1 + R[0][2] * g2,
+      gy: R[1][0] * g0 + R[1][1] * g1 + R[1][2] * g2,
+      gz: R[2][0] * g0 + R[2][1] * g1 + R[2][2] * g2,
+    };
+  }
   const a = [0, 1, 2].map((i) => c.sign[i] * [s.ax, s.ay, s.az][c.src[i]]);
   const g = [0, 1, 2].map((i) => c.sign[i] * [s.gx, s.gy, s.gz][c.src[i]]);
   return {
@@ -166,4 +183,77 @@ export function detectAxisMap(restSamples, tiltSamples, { minSamples = 25, maxAc
   const sign = [1, d[fwd] > 0 ? -1 : 1, g1[up] > 0 ? 1 : -1];   // pochylenie do przodu zmniejsza odczyt na osi „przód”
   if (axisDeterminant(src, sign) !== 1) sign[0] = -1;
   return { src, sign };
+}
+
+// ---------------- kalibracja montażu na butach (bez „warunków laboratoryjnych”) ----------------
+// Dwa proste kroki, dla obu nóg naraz:
+//   1) postój: stań prosto 3 s  -> kierunek pionu (grawitacja) i bias żyroskopu,
+//   2) przechył: przechyl kolana w prawo (jak przy zakrawędziowaniu) -> kierunek osi bocznej i znak L/P.
+// Czujnik może być przykręcony pod dowolnym kątem i obrócony przodem albo tyłem: wynikiem jest macierz obrotu R
+// (wiersze = oś boczna, oś przód/tył, pion we współrzędnych czujnika). Codziennie wystarczy sam krok 1
+// („szybka kalibracja”): pion liczymy od nowa, oś boczną bierzemy z zapisanego montażu.
+// Konwencja: przechył w prawo daje dodatni kąt (P), pochylenie do przodu dodatni pitch.
+
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm3 = (a) => Math.hypot(a[0], a[1], a[2]);
+const scale3 = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+const unit3 = (a) => scale3(a, 1 / norm3(a));
+const mean3 = (rows, keys) => keys.map((k) => rows.reduce((acc, s) => acc + s[k], 0) / rows.length);
+const sd3 = (rows, keys, m) => keys.map((k, i) => Math.sqrt(rows.reduce((acc, s) => acc + (s[k] - m[i]) ** 2, 0) / rows.length));
+
+/** Postój: średni wektor grawitacji i bias żyroskopu (surowe osie). Progi celowo luźne: stanie w butach wystarczy. */
+export function restStats(samples, { minSamples = 25, maxAccelStd = 1.2, maxGyroStd = 15 } = {}) {
+  if (samples.length < minSamples) throw new Error(`Za mało danych z czujnika (${samples.length} próbek). Sprawdź połączenie.`);
+  const a = mean3(samples, ["ax", "ay", "az"]), g = mean3(samples, ["gx", "gy", "gz"]);
+  const sa = sd3(samples, ["ax", "ay", "az"], a), sg = sd3(samples, ["gx", "gy", "gz"], g);
+  if (Math.max(...sa) > maxAccelStd || Math.max(...sg) > maxGyroStd) {
+    throw new Error("Noga ruszała się podczas postoju. Stań spokojnie (wystarczy zwykłe stanie) i powtórz.");
+  }
+  const mag = norm3(a);
+  if (mag < 7 || mag > 12.5) throw new Error(`Akcelerometr pokazuje ${mag.toFixed(1)} m/s² zamiast ok. 9,8. Sprawdź czujnik.`);
+  return { up: unit3(a), gyroBias: g };
+}
+
+/** Macierz obrotu z pionu i (przybliżonej) osi bocznej; oś boczna jest prostowana do poziomu. */
+export function mountMatrix(up, lateralGuess) {
+  const lat = lateralGuess.map((v, i) => v - dot(lateralGuess, up) * up[i]);
+  if (norm3(lat) < 0.35) throw new Error("Nie da się wyznaczyć osi bocznej (czujnik zmienił ułożenie). Zrób pełną kalibrację.");
+  const x = unit3(lat), z = up, y = cross(z, x);     // układ prawoskrętny: x × y = z
+  return [x, y, z];
+}
+
+/**
+ * Pełna kalibracja montażu. rest: próbki z postoju, tilt: próbki z przechyłu kolan w prawo (mogą zawierać
+ * ruch do pozycji i z powrotem: bierzemy 1 s o największym przechyle). Zwraca kalibrację { R, gyroBias, ... }.
+ */
+export function calibrateMount(rest, tilt, { minTiltDeg = 6 } = {}) {
+  const { up, gyroBias } = restStats(rest);
+  if (tilt.length < 25) throw new Error("Za krótki przechył. Przechyl kolana w prawo i przytrzymaj chwilę.");
+  const keys = ["ax", "ay", "az"];
+  const win = Math.max(10, Math.min(50, Math.floor(tilt.length / 3)));
+  let best = null;
+  for (let i = 0; i + win <= tilt.length; i += 5) {
+    const m = mean3(tilt.slice(i, i + win), keys);
+    const u = unit3(m);
+    const h = u.map((v, k) => v - dot(u, up) * up[k]);       // przesunięcie grawitacji w poziomie
+    if (!best || norm3(h) > norm3(best)) best = h;
+  }
+  const deg = (Math.asin(Math.min(1, norm3(best))) * 180) / Math.PI;
+  if (deg < minTiltDeg) throw new Error(`Za mały przechył (${deg.toFixed(0)}°). Przechyl kolana w prawo mocniej, ok. 10–20°, i przytrzymaj.`);
+  // Przy przechyle w prawo w górę idzie lewa strona czujnika: oś, na której przybyło grawitacji, to „+” (P).
+  return { v: 2, R: mountMatrix(up, unit3(best)), gyroBias, mounted: true, calibrated: true, at: Date.now(), tiltDeg: Math.round(deg) };
+}
+
+/** Szybka kalibracja (sam postój): nowy pion i bias, oś boczna z zapisanego montażu. */
+export function recalibrateRest(rest, c) {
+  if (!c?.R) throw new Error("Najpierw zrób pełną kalibrację (postój + przechył kolan w prawo).");
+  const { up, gyroBias } = restStats(rest);
+  return { ...c, R: mountMatrix(up, c.R[0]), gyroBias, calibrated: true, at: Date.now() };
+}
+
+/** Odwraca L/P (obrót o 180° wokół pionu) — ręczna poprawka, gdyby przechył w kroku 2 poszedł w złą stronę. */
+export function flipLateral(c) {
+  if (!c?.R) return c;
+  return { ...c, R: [scale3(c.R[0], -1), scale3(c.R[1], -1), c.R[2]] };
 }

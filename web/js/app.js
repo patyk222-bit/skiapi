@@ -2,7 +2,7 @@
 import { BleClient } from "./ble.js";
 import { LEG_NAMES } from "./signal.js";
 import { LiveStats, angleGap } from "./live.js";
-import { applyCalibration, calibrateFromRest, defaultCalibration, axisMapValid, isIdentityMap, detectAxisMap, describeAxisMap, isRightHanded } from "./signal.js";
+import { applyCalibration, defaultCalibration, axisMapValid, calibrateMount, recalibrateRest, flipLateral } from "./signal.js";
 import { getDiscipline } from "./disciplines.js";
 import { INFO, dynamicHint } from "./info.js";
 import { ResultsView, scoreClass, ssiPct } from "./results.js";
@@ -18,14 +18,15 @@ const CALIB_SECONDS = 3;
 
 class Leg {
   constructor(id, label) {
-    Object.assign(this, { id, label, source: null, active: false, streaming: false, state: "stopped", detail: "", calibBuf: null, buf: null, stats: new LiveStats() });
+    Object.assign(this, { id, label, source: null, active: false, streaming: false, state: "stopped", detail: "", buf: null, stats: new LiveStats() });
     this.calibration = loadCalibration(id);
   }
 }
 function loadCalibration(id = "a") {
   try {
     const c = JSON.parse(localStorage.getItem(id === "a" ? "skiperform.calibration" : `skiperform.calibration.${id}`));
-    if (c && axisMapValid(c.src, c.sign) && c.gyroBias?.length === 3 && c.accelOffset?.length === 3) return c;
+    if (c?.R?.length === 3 && c.R.every((r) => r.length === 3 && r.every(Number.isFinite)) && c.gyroBias?.length === 3) return c;   // montaż (v2)
+    if (c && axisMapValid(c.src, c.sign) && c.gyroBias?.length === 3 && c.accelOffset?.length === 3) return c;              // stary zapis
   } catch { /* brak/uszkodzone */ }
   return defaultCalibration();
 }
@@ -36,7 +37,7 @@ const app = {
   legs: {}, curId: "a", two: true,        // zawsze dwie nogi (lewa EspLeft, prawa EspRight)
   elapsed: 0, recTimer: null, wakeLock: null,
   openId: null, openRecord: null,
-  histFilter: "all", wiz: null, results: new ResultsView(),
+  histFilter: "all", collect: null, mount: null, results: new ResultsView(),
   native: null, gps: null, recStartEpoch: null, recT0: null, gpsLive: null,
 };
 app.legs = { a: new Leg("a", "Lewa"), b: new Leg("b", "Prawa") };
@@ -45,7 +46,7 @@ app.alerts = new Alerts({ isRecording: () => app.recording, toast: (m) => toast(
 const alertLeg = (leg) => ({ id: leg.id, label: leg.label, name: LEG_NAMES[leg.id] });
 const usedLegs = () => [app.legs.a, app.legs.b];
 // pola „bieżącej nogi” (wybranej zakładką) — reszta kodu działa na nich jak dawniej na pojedynczym czujniku
-for (const k of ["source", "active", "streaming", "calibration", "calibBuf", "buf"]) {
+for (const k of ["source", "active", "streaming", "calibration", "buf"]) {
   Object.defineProperty(app, k, { get: () => cur()[k], set: (v) => { cur()[k] = v; } });
 }
 
@@ -79,14 +80,21 @@ function showView(name) {
 function saveCalibration(leg = cur()) {
   try { localStorage.setItem(leg.id === "a" ? "skiperform.calibration" : `skiperform.calibration.${leg.id}`, JSON.stringify(leg.calibration)); } catch { /* tryb prywatny */ }
 }
+const hhmm = (ms) => new Date(ms).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" });
+/** Stan kalibracji obu nóg (jedna linia na nogę). */
 function renderCalibLabel() {
-  const c = cur().calibration;
-  $("#cal-label").textContent = `${cur().label} noga · Osie: ${isIdentityMap(c) ? "domyślne" : "zmapowane"} · kalibracja: ${c.calibrated ? "wykonana" : "brak"}`;
+  if (app.collect) return;
+  $("#cal-label").innerHTML = usedLegs().map((l) => {
+    const c = l.calibration;
+    const st = c.R ? `<span class="ok">montaż ✓</span> · ${c.at ? `skalibrowano ${hhmm(c.at)}` : "skalibrowano"}`
+      : `<span class="warn-t">brak kalibracji montażu</span>`;
+    return `<div><b>${l.label}:</b> ${st}</div>`;
+  }).join("");
 }
 function updateCalibButton() {
-  const free = app.streaming && !app.recording && !app.calibBuf && !app.wiz;
+  const free = usedLegs().some((l) => l.streaming) && !app.recording && !app.collect;
   $("#btn-calib").disabled = !free;
-  $("#btn-wiz").disabled = !free;
+  $("#btn-mount").disabled = !free;
 }
 
 // ---------------------------------------------------------------- połączenie
@@ -159,7 +167,10 @@ async function toggleConnection() {
 }
 
 async function disconnect() {
-  if (app.recording) await toggleRecording();
+  if (app.recording) {        // przypadkowe dotknięcie (np. telefon w kieszeni) nie może przerwać treningu
+    if (!(await confirmDialog("Rozłączyć czujnik?", "Trening zostanie zakończony i zapisany.", "Rozłącz"))) return;
+    await toggleRecording();
+  }
   const leg = cur();
   app.alerts.clear(alertLeg(leg));
   leg.source?.stop();
@@ -167,7 +178,7 @@ async function disconnect() {
 }
 
 function afterDisconnect(leg = cur()) {
-  leg.active = false; leg.calibBuf = null; leg.source = null;
+  leg.active = false; leg.source = null;
   setStatus("stopped", leg);
   renderCalibLabel();
   if (!usedLegs().some((l) => l.active)) releaseWakeLock();
@@ -183,11 +194,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 function onSample(raw, leg) {
   if (!leg.active) return;
   const rx = performance.now() / 1000;               // czas odbioru w telefonie: do wyrównania zegarów dwóch czujników
-  if (leg.calibBuf) {
-    leg.calibBuf.push(raw);
-    if (raw.t - leg.calibBuf[0].t >= CALIB_SECONDS) finishCalibration(leg);
-  }
-  if (app.wiz?.collecting && app.wiz.leg === leg) collectWizard(raw);
+  if (app.collect) collectSample(raw, leg);
   const sm = applyCalibration(leg.calibration, raw);
   leg.stats.feed(sm.t, sm.ax, sm.ay, sm.az, sm.gz, rx);
   if (app.recording && leg.buf) {
@@ -197,90 +204,110 @@ function onSample(raw, leg) {
   }
 }
 
-function startCalibration() {
-  if (!app.streaming || app.recording) return;
-  app.calibBuf = [];
-  $("#cal-label").textContent = `Kalibracja… trzymaj nartę nieruchomo przez ${CALIB_SECONDS} s`;
-  updateCalibButton();
+// Kalibracja dla obu nóg naraz. Szybka: postój 3 s (pion + bias żyroskopu, przed każdym treningiem).
+// Pełna (raz po zamontowaniu obudowy): postój + przechył kolan w prawo -> oś boczna i znak L/P.
+
+/** Zbiera surowe próbki ze wszystkich połączonych nóg przez `seconds`. Rozwiązuje się mapą {id: próbki}. */
+function collectFromLegs(seconds, onProgress = () => {}) {
+  const legs = usedLegs().filter((l) => l.streaming);
+  if (!legs.length) return Promise.reject(new Error("Połącz czujniki."));
+  return new Promise((resolve, reject) => {
+    const c = app.collect = { seconds, bufs: Object.fromEntries(legs.map((l) => [l.id, []])), onProgress, done: null };
+    const finish = (err) => { clearTimeout(c.timer); if (app.collect === c) app.collect = null; updateCalibButton(); err ? reject(err) : resolve(c.bufs); };
+    c.done = finish;
+    c.timer = setTimeout(() => {
+      const missing = legs.filter((l) => c.bufs[l.id].length < 25).map((l) => l.label.toLowerCase());
+      finish(new Error(missing.length ? `Brak danych z czujnika: ${missing.join(", ")} noga.` : "Kalibracja trwała za długo."));
+    }, (seconds + 4) * 1000);
+    updateCalibButton();
+  });
 }
-function finishCalibration(leg = cur()) {
-  const samples = leg.calibBuf; leg.calibBuf = null;
+function collectSample(raw, leg) {
+  const c = app.collect, buf = c.bufs[leg.id];
+  if (!buf) return;
+  buf.push(raw);
+  const span = (b) => (b.length ? b[b.length - 1].t - b[0].t : 0);
+  const prog = Math.min(...Object.values(c.bufs).map(span)) / c.seconds;
+  c.onProgress(Math.min(1, prog));
+  if (prog >= 1) c.done(null);
+}
+
+async function quickCalibration() {
+  if (app.recording || app.collect) return;
+  const todo = usedLegs().filter((l) => l.streaming);
+  const noMount = todo.filter((l) => !l.calibration.R);
+  if (noMount.length === todo.length) { openMountDialog(); return; }       // jeszcze bez montażu: od razu pełna kalibracja
+  $("#cal-label").innerHTML = `<div>Kalibracja… stój prosto i nie ruszaj się (${CALIB_SECONDS} s)</div><div class="gauge"><div id="cal-fill" class="gfill" style="width:0"></div></div>`;
   try {
-    leg.calibration = calibrateFromRest(samples, leg.calibration);
-    saveCalibration(leg);
-    toast("Kalibracja zakończona.");
+    const bufs = await collectFromLegs(CALIB_SECONDS, (p) => { const f = $("#cal-fill"); if (f) f.style.width = `${p * 100}%`; });
+    const msgs = [];
+    for (const l of todo) {
+      if (!l.calibration.R) { msgs.push(`${l.label}: najpierw pełna kalibracja`); continue; }
+      try { l.calibration = recalibrateRest(bufs[l.id], l.calibration); saveCalibration(l); msgs.push(`${l.label}: OK`); }
+      catch (e) { msgs.push(`${l.label}: ${e.message}`); }
+    }
+    toast(`Kalibracja: ${msgs.join(" · ")}`, 5000);
   } catch (e) { toast(e.message, 5000); }
   renderCalibLabel(); updateCalibButton();
 }
 
-// ---------------------------------------------------------------- osie
-function openAxesDialog() {
-  if (app.recording) return;
-  const names = ["X", "Y", "Z"], roles = ["Bok (lewo/prawo)", "Przód / tył", "Pion"];
-  $("#axes-grid").innerHTML = roles.map((r, i) => `
-    <label for="ax-src-${i}">${r}</label>
-    <select id="ax-src-${i}">${names.map((n, k) => `<option value="${k}" ${app.calibration.src[i] === k ? "selected" : ""}>oś ${n}</option>`).join("")}</select>
-    <label><input type="checkbox" id="ax-inv-${i}" ${app.calibration.sign[i] < 0 ? "checked" : ""}> odwróć</label>`).join("");
-  $("#axes-error").hidden = true; $("#axes-warn").hidden = true;
-  $("#dlg-axes").showModal();
-}
-function axesFromForm() {
-  return { src: [0, 1, 2].map((i) => Number($(`#ax-src-${i}`).value)), sign: [0, 1, 2].map((i) => ($(`#ax-inv-${i}`).checked ? -1 : 1)) };
-}
-$("#axes-grid").addEventListener("change", () => {
-  const { src, sign } = axesFromForm();
-  $("#axes-warn").hidden = !(axisMapValid(src, sign) && !isRightHanded(src, sign));
-});
-$("#axes-ok").addEventListener("click", (e) => {
-  const { src, sign } = axesFromForm();
-  if (!axisMapValid(src, sign)) { e.preventDefault(); $("#axes-error").hidden = false; return; }
-  app.calibration = { ...defaultCalibration(), src, sign };   // zmiana osi unieważnia kalibrację
-  saveCalibration(); renderCalibLabel();
-});
-
-// ---------------------------------------------------------------- kreator osi (automatyczne wykrywanie)
-const WIZ_STEPS = [
-  { text: "Krok 1/2: ustaw but w pozycji jazdy (stań prosto, narta płasko) i nie ruszaj się. Naciśnij Start — nagrywam 3 s.", key: "rest" },
-  { text: "Krok 2/2: pochyl goleń/but do przodu o 20–40° (jak w pozycji zjazdowej), bez skręcania na boki, i przytrzymaj. Naciśnij Start.", key: "tilt" },
+// ---- pełna kalibracja montażu (okno z dwoma krokami)
+const MOUNT_STEPS = [
+  { key: "rest", text: "Krok 1/2 · Załóż buty (czujniki na miejscu), stań prosto, stopy równolegle. Nie ruszaj się. Naciśnij Start — 3 s." },
+  { key: "tilt", text: "Krok 2/2 · Przechyl oba kolana w prawo, jak przy wejściu w skręt w prawo (buty na prawe krawędzie), ok. 10–20°. Naciśnij Start i trzymaj przechył do końca paska." },
 ];
-function openWizard() {
-  if (!app.streaming || app.recording) return;
-  app.wiz = { leg: cur(), step: 0, rest: null, tilt: null, collecting: null, result: null };
-  wizRender(); $("#dlg-wiz").showModal(); updateCalibButton();
+function openMountDialog() {
+  if (app.recording || app.collect) return;
+  app.mount = { step: 0, rest: null, result: null, busy: false };
+  mountRender(); $("#dlg-mount").showModal();
 }
-function wizRender(error = "") {
-  const w = app.wiz; if (!w) return;
-  const done = w.result;
-  $("#wiz-text").textContent = done ? "Wykryto mapowanie osi. Zapisać i skalibrować na pozycji z kroku 1?" : WIZ_STEPS[w.step].text;
-  $("#wiz-go").textContent = done ? "Zapisz i kalibruj" : w.collecting ? "Nagrywam…" : "Start";
-  $("#wiz-go").disabled = !!w.collecting;
-  $("#wiz-progress").hidden = !w.collecting;
-  $("#wiz-result").hidden = !done; if (done) $("#wiz-result").textContent = describeAxisMap(w.result.src, w.result.sign);
-  $("#wiz-error").hidden = !error; $("#wiz-error").textContent = error;
+function mountRender(error = "") {
+  const m = app.mount; if (!m) return;
+  const done = !!m.result;
+  $("#mount-text").textContent = done ? "Gotowe. Sprawdź: przechyl kolana w prawo — obie nogi powinny pokazać „P”." : MOUNT_STEPS[m.step].text;
+  $("#mount-go").textContent = done ? "Zapisz" : m.busy ? "Nagrywam…" : "Start";
+  $("#mount-go").disabled = m.busy;
+  $("#mount-progress").hidden = !m.busy;
+  const res = $("#mount-result");
+  res.hidden = !done;
+  if (done) res.innerHTML = Object.entries(m.result).map(([id, r]) => `<div class="${r.error ? "bad" : "ok"}"><b>${app.legs[id].label}:</b> ${r.error ? esc(r.error) : `OK (przechył ${r.cal.tiltDeg}°)`}</div>`).join("");
+  $("#mount-error").hidden = !error; $("#mount-error").textContent = error;
 }
-function collectWizard(raw) {
-  const c = app.wiz.collecting;
-  c.samples.push(raw);
-  const el = raw.t - c.samples[0].t;
-  $("#wiz-fill").style.width = `${Math.min(100, (el / CALIB_SECONDS) * 100)}%`;
-  if (el >= CALIB_SECONDS) {
-    const w = app.wiz; w.collecting = null; w[WIZ_STEPS[w.step].key] = c.samples;
-    if (w.step === 0) { w.step = 1; wizRender(); return; }
-    try { w.result = detectAxisMap(w.rest, w.tilt); wizRender(); }
-    catch (e) { w.step = 0; w.rest = w.tilt = null; wizRender(`${e.message} Zacznij od kroku 1.`); }
+$("#mount-go").addEventListener("click", async () => {
+  const m = app.mount; if (!m || m.busy) return;
+  if (m.result) {                                    // zapis wyników
+    let n = 0;
+    for (const [id, r] of Object.entries(m.result)) if (r.cal) { app.legs[id].calibration = r.cal; saveCalibration(app.legs[id]); n++; }
+    toast(n ? "Kalibracja montażu zapisana." : "Nic nie zapisano.");
+    renderCalibLabel(); $("#dlg-mount").close("ok"); return;
   }
-}
-$("#wiz-go").addEventListener("click", () => {
-  const w = app.wiz; if (!w || w.collecting) return;
-  if (w.result) {
-    const base = { ...defaultCalibration(), src: w.result.src, sign: w.result.sign };
-    try { w.leg.calibration = calibrateFromRest(w.rest, base); toast("Osie wykryte, kalibracja wykonana."); }
-    catch (e) { w.leg.calibration = base; toast(`Osie zapisane, ale kalibracja nie wyszła: ${e.message}`, 6000); }
-    saveCalibration(w.leg); renderCalibLabel(); $("#dlg-wiz").close("ok"); return;
-  }
-  $("#wiz-fill").style.width = "0"; w.collecting = { samples: [] }; wizRender();
+  m.busy = true; $("#mount-fill").style.width = "0"; mountRender();
+  try {
+    const bufs = await collectFromLegs(CALIB_SECONDS, (p) => { $("#mount-fill").style.width = `${p * 100}%`; });
+    m.busy = false;
+    if (m.step === 0) {
+      m.rest = bufs; m.step = 1; mountRender(); return;
+    }
+    m.result = {};
+    for (const [id, tilt] of Object.entries(bufs)) {
+      const rest = m.rest[id];
+      if (!rest) { m.result[id] = { error: "brak danych z kroku 1" }; continue; }
+      try { m.result[id] = { cal: calibrateMount(rest, tilt) }; } catch (e) { m.result[id] = { error: e.message }; }
+    }
+    const allBad = Object.values(m.result).every((r) => r.error);
+    if (allBad) { const msg = Object.values(m.result)[0].error; m.result = null; m.step = msg.includes("ruszała") ? 0 : 1; mountRender(msg); return; }
+    mountRender();
+  } catch (e) { m.busy = false; mountRender(e.message); }
 });
-$("#dlg-wiz").addEventListener("close", () => { app.wiz = null; updateCalibButton(); });
+$("#dlg-mount").addEventListener("close", () => { app.mount = null; if (app.collect) app.collect.done(new Error("Przerwano.")); updateCalibButton(); });
+
+/** Ręczna poprawka L/P dla wybranej nogi (gdyby w kroku 2 przechył poszedł w lewo). */
+function flipLeg(id) {
+  const l = app.legs[id];
+  if (!l.calibration.R) { toast("Najpierw zrób kalibrację montażu."); return; }
+  l.calibration = flipLateral(l.calibration); saveCalibration(l); renderCalibLabel();
+  toast(`${l.label} noga: zamieniono L/P.`);
+}
 
 // ---------------------------------------------------------------- nagrywanie
 
@@ -296,12 +323,26 @@ async function toggleRecording() {
     app.recTimer = setInterval(() => { app.elapsed++; $("#timer").textContent = fmtDur(app.elapsed); }, 1000);
     btn.textContent = "Zakończ i zapisz trening"; btn.classList.add("rec");
     updateCalibButton(); renderConn();
+    const uncal = usedLegs().filter((l) => !l.calibration.R).map((l) => l.label.toLowerCase());
+    if (uncal.length) toast(`Uwaga: ${uncal.join(" i ")} noga bez kalibracji montażu — kąty mogą być błędne.`, 6000);
+    batteryCheck();
   } else {
     clearInterval(app.recTimer);
     app.gpsFixes = await stopGps();
     btn.textContent = "Rozpocznij trening"; btn.classList.remove("rec");
     updateCalibButton(); renderConn();
     await saveSession();
+  }
+}
+
+/** Raz na kilka dni: prośba o wyłączenie optymalizacji baterii (żeby Android nie zrywał BLE z telefonem w kieszeni). */
+async function batteryCheck() {
+  if (!app.native?.batteryUnrestricted || (await app.native.batteryUnrestricted())) return;
+  let last = 0; try { last = Number(localStorage.getItem("skiperform.batteryAsk")) || 0; } catch { }
+  if (Date.now() - last < 3 * 864e5) return;
+  try { localStorage.setItem("skiperform.batteryAsk", String(Date.now())); } catch { }
+  if (await confirmDialog("Połączenie w kieszeni", "Android może usypiać aplikację, gdy telefon leży w kieszeni, i wtedy czujniki się rozłączają. Zezwól SkiPerform działać bez ograniczeń baterii (tylko podczas nagrywania zużywa więcej).", "Zezwól")) {
+    await app.native.requestBatteryUnrestricted();
   }
 }
 
@@ -532,12 +573,13 @@ $("#btn-delete").addEventListener("click", async () => {
 document.querySelectorAll(".tabbar button").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
 $("#btn-connect").addEventListener("click", toggleConnection);
 $("#btn-record").addEventListener("click", toggleRecording);
-$("#btn-calib").addEventListener("click", startCalibration);
-$("#btn-axes").addEventListener("click", openAxesDialog);
-$("#btn-wiz").addEventListener("click", openWizard);
+$("#btn-calib").addEventListener("click", quickCalibration);
+$("#btn-mount").addEventListener("click", openMountDialog);
+$("#mount-flip-a").addEventListener("click", () => flipLeg("a"));
+$("#mount-flip-b").addEventListener("click", () => flipLeg("b"));
 $("#leg-chips").addEventListener("click", (e) => {
   const b = e.target.closest(".chip-leg"); if (!b || b.dataset.leg === app.curId) return;
-  app.curId = b.dataset.leg; renderCalibLabel(); renderConn();
+  app.curId = b.dataset.leg; renderConn();
 });
 $("#route-mode").addEventListener("change", (e) => app.results.setRouteMode(e.target.value));
 $("#route-numbers").addEventListener("change", () => app.results.drawRouteTab());
